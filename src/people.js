@@ -248,7 +248,9 @@ export function makeIdentity(avoid = []) {
 }
 
 // Model dimensions (metres), mirrored from blender/build.py.
-const HIP = 0.9, THIGH = 0.41, SHIN = 0.41, SOLE = 0.08, TOE = 0.19, HEEL = 0.085, KNEE_R = 0.066, SEAT = 0.1;
+const HIP = 0.9, WAIST = 1.0, THIGH = 0.41, SHIN = 0.41, SOLE = 0.08, TOE = 0.19, HEEL = 0.085, KNEE_R = 0.066, SEAT = 0.1;
+
+const PELVIS_SHARE = 0.75; // how much of a forward/back bend the pelvis takes
 
 // The ankle keeps the sole flat while the shin is near upright; kneeling points the toes back, sitting lets the foot rest.
 function ankle(a) {
@@ -281,6 +283,12 @@ function write(h, q) {
   P.ArmR.rotation.set(q.aRx, q.aRt, -q.aRz); if (!C.has("ArmR")) P.ForeR.rotation.set(-Math.max(0, q.eR), 0, 0);
   P.LegL.rotation.set(q.lLx, 0, q.lz); if (!C.has("LegL")) { P.ShinL.rotation.set(kL, 0, 0); P.FootL.rotation.set(ankle(q.lLx + kL), 0, 0); }
   P.LegR.rotation.set(q.lRx, 0, -q.lz); if (!C.has("LegR")) { P.ShinR.rotation.set(kR, 0, 0); P.FootR.rotation.set(ankle(q.lRx + kR), 0, 0); }
+  // Bending happens mostly at the hip joints, not at the belt: the pelvis pitches about the line through both hip
+  // joints (so the legs stay attached) and carries the waist with it; the chest only bends the rest of the way.
+  // Euler XYZ makes Rx(pel)·Rx(tX - pel)·Ry·Rz = Rx(tX)·Ry·Rz, so the torso keeps its full rotation and only moves.
+  const pel = Math.max(-0.35, Math.min(1.1, q.tX * PELVIS_SHARE));
+  P.Hips.rotation.set(pel, 0, 0);
+  P.Torso.position.set(0, HIP + (WAIST - HIP) * Math.cos(pel), (WAIST - HIP) * Math.sin(pel));
   P.Torso.rotation.set(q.tX, q.tY, q.tZ);
   P.Head.rotation.set(q.hX, q.hY, q.hZ);
   let y = q.y;

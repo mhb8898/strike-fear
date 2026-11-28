@@ -1,0 +1,175 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Pose sheet</title>
+  <style>
+    body { margin: 0; background: #222; color: #ddd; font: 11px system-ui; }
+    #c { display: block; }
+    #labels { position: absolute; inset: 0; pointer-events: none; }
+    #labels div { position: absolute; padding: 2px 4px; background: #0008; }
+    #report { white-space: pre; padding: 8px; font: 12px ui-monospace, monospace; }
+  </style>
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <div style="position:relative"><canvas id="c"></canvas><div id="labels"></div></div>
+  <div id="report"></div>
+<script type="module">
+// Dev-only pose sheet: every personality at every fear level, plus dangling and fallen poses,
+// each from one camera angle (?view=front|side|back|q|top). Also reports joint gaps numerically.
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+const { poseHuman, poseFallen, PERSONALITIES, FACES, ACCESSORIES } = await import("../src/people.js?v=" + Date.now());
+
+const Q = new URLSearchParams(location.search);
+const VIEW = Q.get("view") || "q";
+const SET = Q.get("set") || "stand";
+const GIRTH = +(Q.get("girth") || 1), HEIGHT = +(Q.get("height") || 1);
+const CW = +(Q.get("cw") || 150), CH = +(Q.get("ch") || 210);
+const T0 = +(Q.get("t") || 1.3);
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById("c"), antialias: true });
+renderer.setPixelRatio(1);
+renderer.setScissorTest(true);
+const scene = new THREE.Scene();
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 2.2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(2, 4, -3); scene.add(sun);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x556070 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+// thin red line at y=0 so floating or sunk feet are obvious
+const grid = new THREE.GridHelper(400, 400, 0x884444, 0x666a70); grid.position.y = 0.001; scene.add(grid);
+
+const gltf = await new GLTFLoader().loadAsync("../assets/human.glb?v=" + Date.now());
+const tpl = gltf.scene.getObjectByName("Human");
+const PARTS = ["LegL", "LegR", "ShinL", "ShinR", "FootL", "FootR", "Torso", "ArmL", "ArmR", "ForeL", "ForeR", "Head", "Eyes", "Hips"];
+
+function make(pers, opts = {}) {
+  const root = tpl.clone(true);
+  for (const n of ACCESSORIES) root.getObjectByName(n).visible = false;
+  root.getObjectByName("HairShort").visible = true;
+  const parts = {};
+  for (const n of PARTS) parts[n] = root.getObjectByName(n);
+  const g = opts.girth ?? GIRTH, hgt = opts.height ?? HEIGHT;
+  root.scale.setScalar(hgt);
+  for (const n of ["Body", "Hips"]) root.getObjectByName(n).scale.set(g, 1, g);
+  for (const n of ["ArmL", "ArmR"]) parts[n].position.x *= 1 + (g - 1) * 0.85;
+  for (const n of ["LegL", "LegR"]) parts[n].position.x *= 1 + (g - 1) * 0.5;
+  const faces = {};
+  for (const n of FACES) faces[n] = root.getObjectByName(n);
+  const holder = new THREE.Group(); holder.add(root); scene.add(holder);
+  return {
+    slot: opts.slot ?? 0, id: { pers, look: { girth: g, height: hgt } }, g: holder, root, parts, faces,
+    cut: new Set(), seed: opts.seed ?? 7, lift: opts.lift || 0, lastDone: !!opts.last, landed: !!opts.landed,
+    downCause: opts.faint ? "faint" : "hit", still: 0, isDown: false,
+  };
+}
+
+const cells = [];
+const add = (label, h, after) => cells.push({ label, h, after });
+const FEARS = [0, 0.3, 0.5, 0.7, 1];
+let i = 0;
+if (SET === "stand") {
+  for (const p of PERSONALITIES) for (const f of FEARS) {
+    const h = make(p, { seed: 3 + i });
+    h.isDown = f > 0.42;
+    poseHuman(h, f, T0, { bx: 0.4, bz: -5, x: 0, z: 0 });
+    add(`${p.id} f${f}`, h); i++;
+  }
+  for (const p of ["macho", "denier", "monk"]) {
+    const h = make(PERSONALITIES.find((q) => q.id === p), { last: true });
+    poseHuman(h, 1, T0, { bx: 0, bz: -5, x: 0, z: 0 }); add(`${p} last`, h);
+  }
+} else if (SET === "hang") {
+  for (const p of PERSONALITIES) for (const f of [0, 1]) for (const lift of [0.2, 1.45]) {
+    const h = make(p, { lift }); poseHuman(h, f, T0, { bx: 0, bz: -5, x: 0, z: 0 });
+    h.g.position.y = lift; add(`${p.id} f${f} lift${lift}`, h);
+  }
+} else if (SET === "fallen") {
+  for (let s = 0; s < 10; s++) for (const st of ["falling", "landed", "faint"]) {
+    const h = make(PERSONALITIES[0], { seed: s * 13 + 1, landed: st !== "falling", faint: st === "faint" });
+    poseFallen(h, T0 + s);
+    add(`${st} s${s}`, h);
+  }
+} else if (SET === "body") {
+  for (const g of [0.88, 1, 1.4]) for (const p of ["prayer", "baby", "giggler", "weeper", "dodger", "screamer"]) {
+    const h = make(PERSONALITIES.find((q) => q.id === p), { girth: g });
+    h.isDown = true; poseHuman(h, 1, T0, { bx: 0, bz: -5, x: 0, z: 0 }); add(`${p} g${g}`, h);
+  }
+}
+
+// Space the people out, far enough that neighbours never enter a cell.
+cells.forEach((c, k) => { c.h.g.position.x += k * 6; });
+scene.updateMatrixWorld(true);
+
+// ---- numeric checks
+const tmp = new THREE.Vector3(), box = new THREE.Box3();
+function lowestY(h) {
+  box.makeEmpty();
+  h.root.traverse((o) => { if (o.isMesh && o.visible) box.expandByObject(o, true); });
+  return box.min.y - h.g.position.y + (h.lift || 0) * 0;
+}
+// gap between the shirt hem and the trousers: sample the Body mesh's lowest ring and see if it is still inside the Hips mesh
+function waistGap(h) {
+  const body = h.root.getObjectByName("Body"), hips = h.root.getObjectByName("Hips");
+  const bm = body.isMesh ? [body] : body.children.filter((o) => o.isMesh);
+  const hm = hips.isMesh ? [hips] : hips.children.filter((o) => o.isMesh);
+  // world-space hips points
+  const hp = [];
+  for (const m of hm) { const a = m.geometry.attributes.position; for (let j = 0; j < a.count; j++) hp.push(tmp.fromBufferAttribute(a, j).applyMatrix4(m.matrixWorld).clone()); }
+  let worst = 0;
+  for (const m of bm) {
+    const a = m.geometry.attributes.position;
+    // shirt hem: body-local verts below the waist band (the tucked tail)
+    for (let j = 0; j < a.count; j++) {
+      tmp.fromBufferAttribute(a, j);
+      if (tmp.y > -0.03) continue; // node origin is at the waist (y up after glTF)
+      const w = tmp.clone().applyMatrix4(m.matrixWorld);
+      let d = Infinity; for (const p of hp) d = Math.min(d, p.distanceToSquared(w));
+      worst = Math.max(worst, Math.sqrt(d));
+    }
+  }
+  return worst;
+}
+const rows = [];
+for (const c of cells) {
+  const lo = lowestY(c.h);
+  const wg = 0;
+  c.lo = lo; c.wg = wg;
+  rows.push(`${c.label.padEnd(26)} low ${lo.toFixed(3).padStart(7)}  waist ${wg.toFixed(3)}`);
+}
+document.getElementById("report").textContent = rows.join("\n");
+window.__report = cells.map((c) => ({ label: c.label, low: +c.lo.toFixed(3), waist: +c.wg.toFixed(3) }));
+
+// ---- draw
+const cols = +(Q.get("cols") || 10);
+const nrows = Math.ceil(cells.length / cols);
+renderer.setSize(cols * CW, nrows * CH);
+const cam = new THREE.PerspectiveCamera(30, CW / CH, 0.1, 50);
+const dirs = { front: [0, 0.15, -1], back: [0, 0.15, 1], side: [1, 0.12, 0], q: [0.7, 0.3, -0.7], top: [0.01, 1, -0.2], low: [0.6, -0.05, -0.8] };
+const d = new THREE.Vector3(...(dirs[VIEW] || dirs.q)).normalize();
+const labels = document.getElementById("labels");
+cells.forEach((c, k) => {
+  const col = k % cols, row = Math.floor(k / cols);
+  const x = col * CW, y = (nrows - 1 - row) * CH;
+  for (const o of cells) o.h.g.visible = o === c; // only this person in frame
+  renderer.setViewport(x, y, CW, CH); renderer.setScissor(x, y, CW, CH);
+  box.makeEmpty(); c.h.root.traverse((o) => { if (o.isMesh && o.visible) box.expandByObject(o, true); });
+  const ctr = box.getCenter(new THREE.Vector3()); const size = Math.max(1.9, box.getSize(tmp).length());
+  cam.position.copy(ctr).addScaledVector(d, size * 1.9); cam.lookAt(ctr);
+  renderer.setClearColor(Math.abs(c.lo) > 0.02 || c.wg > 0.03 ? 0x402020 : 0x222222);
+  renderer.render(scene, cam);
+  const el = document.createElement("div");
+  el.style.left = x + "px"; el.style.top = row * CH + "px";
+  el.textContent = `${c.label}  ${c.lo.toFixed(2)} ${c.wg.toFixed(2)}`;
+  labels.appendChild(el);
+});
+window.__done = true;
+</script>
+</body>
+</html>

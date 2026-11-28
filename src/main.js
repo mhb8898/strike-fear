@@ -7,7 +7,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Sfx } from "./audio.js?v=3";
 import { Fx, SickShader, floorY } from "./fx.js?v=3";
 import { BALLS } from "./balls.js?v=3";
-import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=9";
+import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=10";
 
 // ------------------------------------------------------------ world constants (metres)
 const LANE_HALF = 2.4;
@@ -94,7 +94,7 @@ resize();
 const sfx = new Sfx();
 const fx = new Fx(scene, camera, sfx);
 const loader = new GLTFLoader();
-const load = (n) => loader.loadAsync(`assets/${n}.glb?v=9`);
+const load = (n) => loader.loadAsync(`assets/${n}.glb?v=10`);
 
 let humanTpl, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
 const ballTpl = {}, gameBall = {}, rackBall = {};
@@ -121,7 +121,7 @@ async function loadAll() {
   sweepBar.userData.home = sweepBar.position.clone();
 
   humanTpl = need(h.scene, "Human");
-  for (const n of [...HUMAN_PARTS, "Body", "Hips", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
+  for (const n of [...HUMAN_PARTS, "Body", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
 
   pinRoot = need(p.scene, "PinBowler");
   pinArmR = need(pinRoot, "PinArmR");
@@ -159,7 +159,7 @@ const rackSpots = (() => {
   for (let r = 0; r < 4; r++) for (let i = 0; i <= r; i++) out.push([(i - r / 2) * SPACING, HEAD_Z - r * ROW]);
   return out;
 })();
-const HUMAN_PARTS = ["LegL", "LegR", "ShinL", "ShinR", "FootL", "FootR", "Torso", "ArmL", "ArmR", "ForeL", "ForeR", "Head", "Eyes"];
+const HUMAN_PARTS = ["LegL", "LegR", "ShinL", "ShinR", "FootL", "FootR", "Torso", "ArmL", "ArmR", "ForeL", "ForeR", "Head", "Eyes", "Hips"];
 const ropeGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 5).translate(0, 0.5, 0);
 const ropeMat = new THREE.MeshStandardMaterial({ color: 0x2a2018, roughness: 0.9 });
 

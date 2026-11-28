@@ -105,6 +105,9 @@ def set_origin(o, pt):
 
 
 def parent(child, par):
+    # A freshly created object's matrix_world is stale (identity) until the view layer updates. Without this an
+    # empty made at the waist was re-parented to the floor, and the whole upper body pivoted around the feet.
+    bpy.context.view_layer.update()
     m = child.matrix_world.copy()
     child.parent = par
     child.matrix_world = m

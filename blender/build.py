@@ -290,23 +290,31 @@ def build_human():
         set_origin(foot, (x, 0, ANKLE))
         parent(foot, shin)
 
-    # torso: an empty at the hips, so arms and head never inherit the girth scale put on Body
-    torso = empty("Torso", (0, 0, HIP))
+    # hips stay with the legs; the chest bends above them at the waist.
+    # Both are plain meshes under unscaled nodes, so the game can widen them without shearing the limbs.
+    WAIST = 1.0
+    pelvis = loft("Pelvis", [
+        (0.79, 0.060, 0.070), (0.83, 0.125, 0.095), (0.90, 0.172, 0.112), (0.97, 0.166, 0.110), (0.99, 0.160, 0.107),
+        (1.03, 0.135, 0.090), (1.06, 0.085, 0.058),  # dome tucked up inside the shirt, shows as waistband when they bend
+    ], segs=28, material=pants)
+    belt = loft("Belt", [(0.965, 0.170, 0.113), (0.97, 0.174, 0.117), (1.0, 0.166, 0.112), (1.005, 0.160, 0.108)], segs=28, material=leather)
+    bk = box((0, -0.116, 0.985), (0.05, 0.012, 0.04), buckle)
+    hips = join([pelvis, belt, bk], "Hips")
+    set_origin(hips, (0, 0, HIP))
+    parent(hips, root)
+
+    torso = empty("Torso", (0, 0, WAIST))
     parent(torso, root)
     body = loft("Body", [
-        (0.79, 0.060, 0.070), (0.83, 0.125, 0.095), (0.90, 0.172, 0.112), (0.97, 0.166, 0.110),
-        (1.03, 0.148, 0.100), (1.10, 0.152, 0.102), (1.20, 0.172, 0.115, 0, -0.008),
+        (0.92, 0.095, 0.065), (0.95, 0.135, 0.090), (0.985, 0.150, 0.100),  # shirt tail, tucked into the trousers
+        (1.03, 0.150, 0.101), (1.10, 0.152, 0.102), (1.20, 0.172, 0.115, 0, -0.008),
         (1.29, 0.186, 0.121, 0, -0.012), (1.35, 0.192, 0.112, 0, -0.006), (1.39, 0.19, 0.094), (1.415, 0.15, 0.082),
         (1.43, 0.100, 0.072), (1.455, 0.062, 0.058),
     ], segs=28, material=shirt)
-    body.data.materials.append(pants)
-    assign_band(body, 0.0, 1.0, 1)
-    belt = loft("Belt", [(0.985, 0.170, 0.113), (0.99, 0.174, 0.117), (1.02, 0.166, 0.112), (1.025, 0.160, 0.108)], segs=28, material=leather)
-    bk = box((0, -0.116, 1.005), (0.05, 0.012, 0.04), buckle)
     collar = loft("Collar", [(1.435, 0.085, 0.07), (1.44, 0.09, 0.076), (1.475, 0.068, 0.064), (1.48, 0.058, 0.055)], segs=20, material=shirt)
     neck = limb(0, 0.005, [(1.53, 0.05, 0.052), (1.42, 0.054, 0.056)], skin, round_top=False, round_bot=False)
-    body = join([body, belt, bk, collar, neck], "Body")
-    set_origin(body, (0, 0, HIP))
+    body = join([body, collar, neck], "Body")
+    set_origin(body, (0, 0, WAIST))
     parent(body, torso)
 
     # arms: upper (origin shoulder) > forearm with the hand (origin elbow)
@@ -329,11 +337,10 @@ def build_human():
     # head: origin at neck
     hc = Vector((0, 0, 1.60))
     skull = sphere(hc, 0.14, skin, scale=(0.90, 0.99, 1.10))
-    jaw = sphere((0, -0.022, 1.525), 0.1, skin, scale=(0.86, 0.95, 0.80))
     ears = [sphere((0.126 * s, 0.012, 1.60), 0.035, skin, scale=(0.45, 0.9, 1.25)) for s in (1, -1)]
     nose = sphere((0, -0.142, 1.59), 0.025, skin, scale=(0.75, 1.0, 1.5))
     nose_tip = sphere((0, -0.15, 1.572), 0.021, skin, scale=(1.1, 0.9, 0.8))
-    head = join([skull, jaw, nose, nose_tip] + ears, "Head")
+    head = join([skull, nose, nose_tip] + ears, "Head")
     set_origin(head, (0, 0, 1.47))
     parent(head, torso)
 
@@ -354,48 +361,65 @@ def build_human():
     hl = join([hl_top, hl_back], "HairLong")
     parent(hl, head)
 
-    # eyes (shared), wide and staring
-    eyes = []
-    for s in (1, -1):
-        ew = sphere((0.05 * s, -0.118, 1.625), 0.034, eyew, scale=(1, 0.55, 1.1))
-        pu = sphere((0.05 * s, -0.137, 1.625), 0.012, pupil, seg=12, rings=8)
-        eyes += [ew, pu]
-    eye = join(eyes, "Eyes")
-    parent(eye, head)
+    # eyes: one node per eye so each can widen in place
+    eyes_root = empty("Eyes", (0, -0.118, 1.625))
+    parent(eyes_root, head)
+    lid = mat("Lid", (0.62, 0.42, 0.33), 0.6)
+    for side, s in (("L", 1), ("R", -1)):
+        ew = sphere((0.05 * s, -0.118, 1.625), 0.031, eyew, scale=(1, 0.55, 1.05))
+        iris = sphere((0.05 * s, -0.1325, 1.625), 0.015, mat("Iris", (0.22, 0.14, 0.08), 0.3), scale=(1, 0.35, 1), seg=16, rings=8)
+        pu = sphere((0.05 * s, -0.136, 1.625), 0.008, pupil, scale=(1, 0.4, 1), seg=12, rings=8)
+        e = join([ew, iris, pu], f"Eye{side}")
+        parent(e, eyes_root)
 
-    # calm face: small flat mouth, relaxed brows
-    m_calm = cyl((0, -0.128, 1.535), 0.03, 0.01, mouth, rot=(math.pi / 2, 0, 0), scale=(1, 0.25, 1))
-    browc = [box((0.05 * s, -0.125, 1.675), (0.05, 0.01, 0.012), brow) for s in (1, -1)]
-    face_calm = join([m_calm] + browc, "FaceCalm")
+    lip = mat("Lip", (0.50, 0.20, 0.19), 0.45)
+    tongue = mat("Tongue", (0.70, 0.25, 0.28), 0.4)
+    MY, MZ = -0.119, 1.522  # where the mouth sits on the face
+
+    def blob(x, z, sx, sz, material, y=MY, sy=0.007):
+        return sphere((x, y, z), 1, material, scale=(sx, sy, sz), seg=20, rings=10)
+
+    def lips(w, hgt, z=MZ, thick=0.0065):
+        """A ring of lip around an open mouth, w x hgt (half sizes)."""
+        bpy.ops.mesh.primitive_torus_add(major_radius=1, minor_radius=thick / max(w, hgt), major_segments=28, minor_segments=8,
+                                         location=(0, MY - 0.002, z), rotation=(math.pi / 2, 0, 0))
+        o = bpy.context.active_object
+        o.scale = (w, hgt, 1.0)
+        finish(o, lip)
+        for v in o.data.vertices:  # the torus tube was squashed with the ring; keep it shallow and even front to back
+            v.co.y = max(-0.006, min(0.006, v.co.y))
+        return o
+
+    def brows(z, tilt, w=0.052):
+        return [box((0.05 * s, -0.127, z), (w, 0.012, 0.011), brow, rot=(0, tilt * s, 0)) for s in (1, -1)]
+
+    # calm: closed lips, level brows
+    face_calm = join([blob(0, MZ + 0.004, 0.027, 0.0055, lip), blob(0, MZ - 0.005, 0.022, 0.0065, lip),
+                      blob(0, MZ, 0.026, 0.0016, mouth, y=MY - 0.004)] + brows(1.678, 0.0), "FaceCalm")
     parent(face_calm, head)
 
-    # scream face: huge open mouth, teeth, brows tilted up in the middle
-    m_open = sphere((0, -0.118, 1.51), 0.05, mouth, scale=(0.75, 0.45, 1.25))
-    teeth = box((0, -0.138, 1.565), (0.06, 0.012, 0.014), tooth)
-    brows = [box((0.05 * s, -0.128, 1.70), (0.055, 0.01, 0.012), brow, rot=(0, -0.45 * s, 0)) for s in (1, -1)]
-    face_scream = join([m_open, teeth] + brows, "FaceScream")
+    # scream: jaw dropped, top teeth and tongue showing, brows pulled up in the middle
+    face_scream = join([lips(0.027, 0.04, MZ - 0.008), blob(0, MZ - 0.008, 0.026, 0.039, mouth, y=MY + 0.001),
+                        blob(0, MZ + 0.018, 0.017, 0.008, tooth, y=MY - 0.002), blob(0, MZ - 0.03, 0.014, 0.012, tongue, y=MY - 0.002)]
+                       + brows(1.702, 0.45, 0.055), "FaceScream")
     parent(face_scream, head)
 
-    # grin face (the hysterical laugher): wide mouth, brows high
-    g_mouth = sphere((0, -0.12, 1.53), 0.05, mouth, scale=(1.5, 0.4, 0.55))
-    g_teeth = box((0, -0.14, 1.545), (0.11, 0.012, 0.022), tooth)
-    g_brows = [box((0.05 * s, -0.126, 1.71), (0.05, 0.01, 0.012), brow, rot=(0, 0.2 * s, 0)) for s in (1, -1)]
-    join([g_mouth, g_teeth] + g_brows, "FaceGrin").parent = None
-    parent(bpy.data.objects["FaceGrin"], head)
+    # grin (the hysterical laugher): wide, all teeth, brows high
+    face_grin = join([lips(0.043, 0.02, MZ), blob(0, MZ, 0.041, 0.018, mouth, y=MY + 0.001),
+                      blob(0, MZ + 0.006, 0.035, 0.009, tooth, y=MY - 0.002), blob(0, MZ - 0.009, 0.03, 0.006, tooth, y=MY - 0.002)]
+                     + brows(1.71, -0.12), "FaceGrin")
+    parent(face_grin, head)
 
-    # crying face: wobbly mouth, tears streaming
+    # crying: small wailing mouth, tears streaming
     tear = mat("Tear", (0.5, 0.75, 1.0), 0.05, emit=(0.3, 0.5, 0.9), emit_strength=0.6)
-    c_mouth = sphere((0, -0.125, 1.52), 0.04, mouth, scale=(1.1, 0.4, 0.6))
-    c_tears = [sphere((0.055 * s, -0.135, 1.56), 0.012, tear, scale=(0.8, 0.6, 3.0)) for s in (1, -1)]
-    c_brows = [box((0.05 * s, -0.128, 1.69), (0.05, 0.01, 0.012), brow, rot=(0, -0.55 * s, 0)) for s in (1, -1)]
-    fc = join([c_mouth] + c_tears + c_brows, "FaceCry")
+    c_tears = [sphere((0.052 * s, -0.132, 1.565), 0.011, tear, scale=(0.8, 0.5, 3.0)) for s in (1, -1)]
+    fc = join([lips(0.024, 0.016, MZ - 0.004), blob(0, MZ - 0.004, 0.022, 0.014, mouth, y=MY + 0.001),
+               blob(0, MZ - 0.012, 0.012, 0.005, tongue, y=MY - 0.002)] + c_tears + brows(1.692, 0.55), "FaceCry")
     parent(fc, head)
 
-    # angry face (the macho one): gritted teeth, brows down
-    a_mouth = box((0, -0.13, 1.525), (0.075, 0.02, 0.035), mouth)
-    a_teeth = box((0, -0.141, 1.525), (0.068, 0.006, 0.026), tooth)
-    a_brows = [box((0.05 * s, -0.128, 1.67), (0.055, 0.01, 0.014), brow, rot=(0, 0.5 * s, 0)) for s in (1, -1)]
-    fa = join([a_mouth, a_teeth] + a_brows, "FaceAngry")
+    # angry (the macho one): gritted teeth, brows down
+    fa = join([lips(0.036, 0.017, MZ), blob(0, MZ, 0.034, 0.015, tooth, y=MY + 0.001),
+               blob(0, MZ, 0.033, 0.0015, mouth, y=MY - 0.004)] + brows(1.668, -0.5, 0.056), "FaceAngry")
     parent(fa, head)
 
     # accessories (toggled per person in game)
@@ -410,22 +434,36 @@ def build_human():
     parent(join([top, brim], "HatTop"), head)
 
     cap_dome = sphere((0, 0.01, 1.70), 0.15, hatc, scale=(1, 1.05, 0.62))
-    visor = box((0, -0.16, 1.69), (0.2, 0.14, 0.012), hatc)
+    visor = box((0, -0.16, 1.728), (0.2, 0.14, 0.012), hatc)
+    for v in cap_dome.data.vertices:  # flat underside above the eyebrows
+        v.co.z = max(v.co.z, 0.024)
     parent(join([cap_dome, visor], "HatCap"), head)
 
     hh = sphere((0, 0.0, 1.70), 0.165, yellow, scale=(1, 1.08, 0.8))
-    hb = cyl((0, -0.02, 1.68), 0.2, 0.012, yellow, scale=(1, 1.15, 1))
+    hb = cyl((0, -0.02, 1.73), 0.2, 0.012, yellow, scale=(1, 1.15, 1))
+    for v in hh.data.vertices:
+        v.co.z = max(v.co.z, 0.026)
     parent(join([hh, hb], "HatHard"), head)
 
+    lens = mat("Lens", (0.75, 0.88, 0.95), 0.05)
+    lens.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = 0.22
+    if hasattr(lens, "surface_render_method"):
+        lens.surface_render_method = "BLENDED"
+    else:
+        lens.blend_method = "BLEND"
+    GY = -0.158  # just clear of a wide-open eye
     rings = []
     for s in (1, -1):
-        bpy.ops.mesh.primitive_torus_add(major_radius=0.034, minor_radius=0.005, location=(0.05 * s, -0.148, 1.625), rotation=(math.pi / 2, 0, 0))
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.041, minor_radius=0.0042, major_segments=28, minor_segments=8,
+                                         location=(0.052 * s, GY, 1.622), rotation=(math.pi / 2, 0, 0))
         rings.append(finish(bpy.context.active_object, frame))
-    rings.append(box((0, -0.15, 1.632), (0.03, 0.006, 0.006), frame))
-    rings += [box((0.088 * s, -0.08, 1.63), (0.006, 0.14, 0.006), frame) for s in (1, -1)]
+        rings.append(cyl((0.052 * s, GY, 1.622), 0.04, 0.002, lens, rot=(math.pi / 2, 0, 0), verts=28))
+        rings.append(box((0.098 * s, -0.073, 1.632), (0.005, 0.17, 0.006), frame))  # temple, back to the ear
+        rings.append(box((0.098 * s, 0.018, 1.622), (0.005, 0.012, 0.024), frame))  # hook behind the ear
+    rings.append(box((0, GY, 1.63), (0.024, 0.005, 0.005), frame))  # bridge
     parent(join(rings, "Glasses"), head)
 
-    parent(join([sphere((0, -0.07, 1.47), 0.11, hair, scale=(1.0, 0.75, 0.9))], "Beard"), head)
+    parent(join([sphere((0, -0.06, 1.45), 0.11, hair, scale=(1.0, 0.7, 0.9))], "Beard"), head)
     parent(join([box((0, -0.138, 1.567), (0.075, 0.015, 0.016), hair)], "Mustache"), head)
     parent(join([sphere((0, 0.06, 1.77), 0.065, hair)], "HairBun"), head)
     parent(join([box((0, 0.01, 1.74), (0.025, 0.24, 0.12), hair)], "HairMohawk"), head)

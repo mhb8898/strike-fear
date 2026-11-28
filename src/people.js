@@ -25,7 +25,7 @@ const SKINS = [0xc99a7a, 0xb07c5a, 0x8a5a3c, 0xe0b898, 0x5e3c28, 0xd4a888, 0xf0c
 // Personalities only describe a held pose; poseHuman eases every joint toward it, so nobody snaps or buzzes.
 const REST = {
   aLx: 0.04, aLz: 0.09, aLt: 0.3, eL: 0.24, aRx: 0.04, aRz: 0.09, aRt: 0.3, eR: 0.24,
-  lLx: 0, lRx: 0, lz: 0.03, kL: 0.03, kR: 0.03, tX: 0, tY: 0, tZ: 0, hX: 0, hY: 0, hZ: 0, y: 0, x: 0, shiver: 0,
+  lLx: 0, lRx: 0, lz: 0.03, kL: 0.03, kR: 0.03, tX: 0, tY: 0, tZ: 0, hX: 0, hY: 0, hZ: 0, y: 0, x: 0, shiver: 0, ground: 1,
 };
 const KEYS = Object.keys(REST);
 const base = () => ({ ...REST });
@@ -41,6 +41,12 @@ function both(t) {
     else out[k] = t[k];
   }
   return out;
+}
+// Getting down on the floor is a decision, not a blend: once down they stay down until properly calm again,
+// and the easing does the travel, so nobody rests in a half-kneel.
+function down(h, f, on = 0.42, off = 0.2) {
+  if (f > on) h.isDown = true; else if (f < off) h.isDown = false;
+  return h.isDown ? 1 : 0;
 }
 function lookAt(o, c, k = 0.5) { o.hY += Math.max(-0.7, Math.min(0.7, Math.atan2(c.bx - c.x, c.bz - c.z))) * k; }
 
@@ -69,8 +75,9 @@ export const PERSONALITIES = [
     nervous: (sfx, h) => sfx.chant(h.pitch, h.pan),
     panic: (sfx, h) => sfx.chant(h.pitch, h.pan, true),
     last: (sfx, h) => sfx.scream(h.pitch, h.pan, { dur: 1.2, shape: "wail" }),
-    pose(o, f, p, c, T, s) {
-      const k = smooth(0.15, 0.5, f);
+    pose(o, f, p, c, T, s, h) {
+      const k = down(h, f);
+      mix(o, both({ ax: -0.5, at: 0.8, e: 1.7, hX: 0.15 }), smooth(0.15, 0.4, f) * (1 - k)); // wringing the hands first
       mix(o, both({ lx: -0.12, k: 1.62, lz: 0.09, ax: -0.72, az: 0.0, at: 0.9, e: 1.95, tX: 0.1, hX: 0.3 }), k); // on the knees, hands clasped
       o.tX += Math.sin(T * 2.2 + s) * 0.05 * k; // rocking
       mix(o, both({ ax: -2.2, az: 0.35, at: 0.25, e: 0.7, tX: -0.1, hX: -0.4 }), p); // arms up, begging the ceiling
@@ -201,8 +208,9 @@ export const PERSONALITIES = [
     lines: ["MOMMY!", "I want to go HOME!", "I'm telling!", "Not fair! NOT FAIR!"],
     nervous: (sfx, h) => sfx.mama(h.pitch, h.pan),
     panic: (sfx, h) => sfx.mama(h.pitch, h.pan, true),
-    pose(o, f, p, c, T, s) {
-      const k = smooth(0.15, 0.5, f), kick = Math.sin(T * 5 + s) * k;
+    pose(o, f, p, c, T, s, h) {
+      const k = down(h, f), kick = Math.sin(T * 5 + s) * k;
+      mix(o, both({ ax: -1.0, az: 0.2, at: 0.7, e: 2.4, hX: 0.2, tX: 0.08 }), smooth(0.15, 0.4, f) * (1 - k)); // rubbing the eyes, still standing
       mix(o, both({ lx: -1.45, k: 0.2, lz: 0.24, ax: -1.2, az: 0.25, at: 0.7, e: 2.5, tX: -0.06, hX: 0.15 }), k); // sat down on the floor, fists in the eyes
       o.kL += Math.max(0, kick) * 0.55; o.kR += Math.max(0, -kick) * 0.55; // drumming the heels
     },
@@ -253,7 +261,7 @@ function legLow(lx, k, lz) {
   const cz = Math.cos(lz), b = lx + k, c = b + ankle(b);
   const kneeY = -THIGH * Math.cos(lx), ankY = kneeY - SHIN * Math.cos(b);
   const soleY = ankY - SOLE * Math.cos(c);
-  return Math.min(kneeY - KNEE_R, soleY - TOE * Math.sin(c), soleY + HEEL * Math.sin(c), ankY - TOE * Math.sin(c) - 0.05) * cz;
+  return Math.min(kneeY - KNEE_R, soleY - TOE * Math.sin(c), soleY + HEEL * Math.sin(c), ankY - TOE * Math.sin(c), ankY + 0.16 * Math.min(0, Math.sin(c))) * cz;
 }
 
 function ease(h, o, T, rate) {
@@ -265,13 +273,14 @@ function ease(h, o, T, rate) {
   return h.pose;
 }
 
-function write(h, q, ground) {
+function write(h, q) {
+  const ground = q.ground;
   const P = h.parts;
-  P.ArmL.rotation.set(q.aLx, -q.aLt, q.aLz); P.ForeL.rotation.set(-Math.max(0, q.eL), 0, 0);
-  P.ArmR.rotation.set(q.aRx, q.aRt, -q.aRz); P.ForeR.rotation.set(-Math.max(0, q.eR), 0, 0);
-  const kL = Math.max(0, q.kL), kR = Math.max(0, q.kR);
-  P.LegL.rotation.set(q.lLx, 0, q.lz); P.ShinL.rotation.set(kL, 0, 0); P.FootL.rotation.set(ankle(q.lLx + kL), 0, 0);
-  P.LegR.rotation.set(q.lRx, 0, -q.lz); P.ShinR.rotation.set(kR, 0, 0); P.FootR.rotation.set(ankle(q.lRx + kR), 0, 0);
+  const C = h.cut, kL = Math.max(0, q.kL), kR = Math.max(0, q.kR); // a severed limb is left as it was
+  P.ArmL.rotation.set(q.aLx, -q.aLt, q.aLz); if (!C.has("ArmL")) P.ForeL.rotation.set(-Math.max(0, q.eL), 0, 0);
+  P.ArmR.rotation.set(q.aRx, q.aRt, -q.aRz); if (!C.has("ArmR")) P.ForeR.rotation.set(-Math.max(0, q.eR), 0, 0);
+  P.LegL.rotation.set(q.lLx, 0, q.lz); if (!C.has("LegL")) { P.ShinL.rotation.set(kL, 0, 0); P.FootL.rotation.set(ankle(q.lLx + kL), 0, 0); }
+  P.LegR.rotation.set(q.lRx, 0, -q.lz); if (!C.has("LegR")) { P.ShinR.rotation.set(kR, 0, 0); P.FootR.rotation.set(ankle(q.lRx + kR), 0, 0); }
   P.Torso.rotation.set(q.tX, q.tY, q.tZ);
   P.Head.rotation.set(q.hX, q.hY, q.hZ);
   let y = q.y;
@@ -299,13 +308,14 @@ export function poseHuman(h, f, T, c) {
     o.lLx += kick * 0.22; o.lRx -= kick * 0.22; o.kL += Math.max(0, -kick) * 0.4; o.kR += Math.max(0, kick) * 0.4;
     o.shiver = 0;
   }
+  o.ground = 1 - hang;
   const q = { ...ease(h, o, T, 9) };
   // fear shows as a fine tremor in the head and hands, not as the whole body buzzing
   const tr = 0.012 * smooth(0.35, 1, f) + 0.03 * o.shiver;
   q.hY += Math.sin(T * 29 + s) * tr; q.hZ += Math.sin(T * 23 + s * 3) * tr * 0.6;
   q.eL += Math.sin(T * 31 + s) * tr * 1.5; q.eR += Math.sin(T * 27 + s * 2) * tr * 1.5;
   q.tZ += Math.sin(T * 33 + s) * tr * 0.35 * o.shiver; q.kL += Math.max(0, Math.sin(T * 30 + s)) * tr * o.shiver; q.kR += Math.max(0, Math.sin(T * 26 + s)) * tr * o.shiver;
-  write(h, q, 1 - hang);
+  write(h, q);
 }
 
 // Knocked over: thrown limbs while going down, then a still sprawl.
@@ -324,11 +334,12 @@ export function poseFallen(h, T) {
       lLx: -0.1, kL: v(13) * 0.9, lRx: 0.05, kR: v(17) * 0.5, lz: 0.1 + v(19) * 0.15, hY: (v(23) - 0.5) * 1.4, hX: 0,
     }, 1);
   }
+  o.ground = 0; // the tip-over carries the body from here; ease off whatever kneel or sit they were in
   const q = ease(h, o, T, h.landed ? 5 : 8);
   if (h.landed && h.still > 1.5 && Math.random() < 0.012) { // the occasional twitch
     const k = pick(["eL", "eR", "kL", "kR"]); q[k] += rand(0.2, 0.5);
   }
-  write(h, q, 0);
+  write(h, q);
 }
 
 export function faceFor(h, f) {

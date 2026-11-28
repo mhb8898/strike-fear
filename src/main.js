@@ -7,7 +7,7 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Sfx } from "./audio.js?v=3";
 import { Fx, SickShader, floorY } from "./fx.js?v=3";
 import { BALLS } from "./balls.js?v=3";
-import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=5";
+import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=9";
 
 // ------------------------------------------------------------ world constants (metres)
 const LANE_HALF = 2.4;
@@ -94,7 +94,7 @@ resize();
 const sfx = new Sfx();
 const fx = new Fx(scene, camera, sfx);
 const loader = new GLTFLoader();
-const load = (n) => loader.loadAsync(`assets/${n}.glb?v=4`);
+const load = (n) => loader.loadAsync(`assets/${n}.glb?v=9`);
 
 let humanTpl, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
 const ballTpl = {}, gameBall = {}, rackBall = {};
@@ -121,7 +121,7 @@ async function loadAll() {
   sweepBar.userData.home = sweepBar.position.clone();
 
   humanTpl = need(h.scene, "Human");
-  for (const n of [...HUMAN_PARTS, "Body", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
+  for (const n of [...HUMAN_PARTS, "Body", "Hips", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
 
   pinRoot = need(p.scene, "PinBowler");
   pinArmR = need(pinRoot, "PinArmR");
@@ -190,7 +190,7 @@ function createHuman(slot, id) {
   for (const n of HUMAN_PARTS) parts[n] = need(root, n);
   root.scale.setScalar(L.height);
   // girth widens the trunk only; the joints just move out with it, so bent limbs never shear
-  need(root, "Body").scale.set(L.girth, 1, L.girth);
+  for (const n of ["Body", "Hips"]) need(root, n).scale.set(L.girth, 1, L.girth);
   for (const n of ["ArmL", "ArmR"]) parts[n].position.x *= 1 + (L.girth - 1) * 0.85;
   for (const n of ["LegL", "LegR"]) parts[n].position.x *= 1 + (L.girth - 1) * 0.5;
   const faces = {};
@@ -671,7 +671,7 @@ function animateHumans(dt, T) {
     if (h.state === "stand") {
       poseHuman(h, f, T, { bx: ball.state === "held" ? G.bx : ball.x, bz: ball.state === "held" ? PIN_Z : ball.z, x: h.x, z: h.z });
       h.root.position.x += h.dodge;
-      h.parts.Torso.rotation.z -= h.dodge * 0.9; // the lean that carries the body over
+      h.parts.Torso.rotation.z -= h.dodge * 0.5; // the lean that carries the body over
     } else {
       const P = h.parts;
       if (h.landed) h.still += dt;
@@ -689,7 +689,7 @@ function animateHumans(dt, T) {
     }
     const face = faceFor(h, f);
     for (const n of FACES) h.faces[n].visible = n === face;
-    h.parts.Eyes.scale.setScalar(1 + 0.45 * f);
+    for (const e of h.parts.Eyes.children) e.scale.setScalar(1 + (h.id.look.glasses ? 0.12 : 0.3) * f); // each eye widens in place
     placeHuman(h);
   }
   return fearMax;

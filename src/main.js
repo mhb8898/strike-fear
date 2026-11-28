@@ -890,7 +890,7 @@ function frame(now) {
   else if (G.mode === "windup") sfx.heartbeat(0.3);
 
   updateBowler(real, T);
-  updateLights(real, T, fearMax);
+  if (ballMesh) updateLights(real, T, fearMax);
   updateCamera(real, T);
 
   if (msgTimer > 0) { msgTimer -= real; if (msgTimer <= 0) $("msg").classList.remove("show"); }

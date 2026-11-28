@@ -16,6 +16,9 @@ Ten of them stand at the end of a dark alley. Their feet are stuck to the deck. 
 Every person is generated with a name, an age, a job, a look and one of twelve personalities: the Screamer, the Prayer (drops to their knees and chants), the Tough Guy (fists up, then shrieks at the last second), the Giggler, the Weeper, the Fainter (passes out before the ball even arrives, which still counts), the Dodger, the Diva (sings an aria), the Denier (whistles and looks away), the Monk (hums, then breaks), the Shiverer (teeth chattering) and the Big Baby.
 Hard hits break bones, bend limbs the wrong way and can take limbs off. Blood stays on the lane for the whole game. People who go down are replaced by new people in the next rack. Survivors are hauled up on ropes during the sweep and come back, more scared each time.
 
+## Secrets
+Some people say the pins in the stands are watching how you play. Some people say you shouldn't be too kind to the people at the end of the lane.
+
 ## How it is made
 - **Models:** built by script in Blender (`blender/build.py`), headless:
   ```

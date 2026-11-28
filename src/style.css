@@ -90,3 +90,6 @@ button:hover:not(:disabled) { background: #8f0000; }
   #hold { width: 84px; height: 84px; }
   #ctrl .row button { padding: 9px 12px; font-size: 20px; }
 }
+.rec { font-family: "Creepster", cursive; color: #ffcc33; font-size: 28px; letter-spacing: 2px; text-shadow: 0 0 12px #a60; }
+#black { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity .15s; }
+#black.on { opacity: 1; }

@@ -150,6 +150,60 @@ def lathe(name, profile, segs=40, material=None):
     return o
 
 
+def loft(name, rings, segs=24, material=None):
+    """Stack of ellipses along Z. rings: (z, rx, ry[, cx, cy]) from bottom to top, capped at both ends."""
+    verts, faces = [], []
+    n = len(rings)
+    for ring in rings:
+        z, rx, ry = ring[:3]
+        cx, cy = (ring[3], ring[4]) if len(ring) > 3 else (0.0, 0.0)
+        for s in range(segs):
+            a = 2 * math.pi * s / segs
+            verts.append((cx + rx * math.cos(a), cy + ry * math.sin(a), z))
+    for i in range(n - 1):
+        for s in range(segs):
+            a = i * segs + s
+            b = i * segs + (s + 1) % segs
+            faces.append((a, b, b + segs, a + segs))
+    b0, t0 = rings[0], rings[-1]
+    verts.append(((b0[3] if len(b0) > 3 else 0), (b0[4] if len(b0) > 3 else 0), b0[0]))
+    verts.append(((t0[3] if len(t0) > 3 else 0), (t0[4] if len(t0) > 3 else 0), t0[0]))
+    bc, tc = len(verts) - 2, len(verts) - 1
+    for s in range(segs):
+        faces.append((bc, (s + 1) % segs, s))
+        top = (n - 1) * segs
+        faces.append((tc, top + s, top + (s + 1) % segs))
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update()
+    o = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(o)
+    if material:
+        me.materials.append(material)
+    for p in me.polygons:
+        p.use_smooth = True
+    return o
+
+
+def limb(x, y, pts, material, segs=16, round_top=True, round_bot=True):
+    """A tapered, rounded limb segment hanging along Z. pts: (z, rx, ry[, cx, cy]) from top to bottom."""
+    pts = [tuple(p) + (0.0, 0.0) * (len(p) == 3) for p in pts]
+    rings = []
+    if round_bot:
+        z, rx, ry, cx, cy = pts[-1]
+        for a in (75, 50, 25):
+            c, sn = math.cos(math.radians(a)), math.sin(math.radians(a))
+            rings.append((z - rx * sn, rx * c, ry * c, cx, cy))
+    rings += reversed(pts)
+    if round_top:
+        z, rx, ry, cx, cy = pts[0]
+        for a in (25, 50, 75):
+            c, sn = math.cos(math.radians(a)), math.sin(math.radians(a))
+            rings.append((z + rx * sn, rx * c, ry * c, cx, cy))
+    rings = [(z, rx, ry, cx + x, cy + y) for (z, rx, ry, cx, cy) in rings]
+    return loft("limb", rings, segs=segs, material=material)
+
+
 def pin_profile(h):
     """Bowling-pin silhouette, (radius, z) pairs for a pin of height h."""
     pts = [  # normalized (radius/height, z/height), from a regulation pin
@@ -201,45 +255,85 @@ def build_human():
     tooth = mat("Tooth", (0.92, 0.90, 0.82), 0.4)
     brow = mat("Brow", (0.08, 0.05, 0.04), 0.8)
 
+    leather = mat("Leather", (0.05, 0.03, 0.02), 0.45)
+    buckle = mat("Buckle", (0.75, 0.62, 0.25), 0.3, metal=0.9)
+
     root = empty("Human")
 
-    # legs: origin at hip joint, hang down
-    legs = {}
-    for side, sx in (("L", 1), ("R", -1)):
-        x = 0.10 * sx
-        thigh = cyl((x, 0, 0.62), 0.085, 0.50, pants, r2=0.07)
-        shin = cyl((x, 0, 0.24), 0.07, 0.36, pants, r2=0.06)
-        foot = box((x, -0.06, 0.04), (0.12, 0.26, 0.08), shoe)
-        leg = join([thigh, shin, foot], f"Leg{side}")
-        set_origin(leg, (x, 0, 0.86))
-        legs[side] = leg
-        parent(leg, root)
+    # Joint heights. The game mirrors these (src/people.js: HIP, THIGH, SHIN ...).
+    HIP, KNEE, ANKLE = 0.90, 0.49, 0.08
+    SHO, ELB = 1.37, 1.10
+    LX, AX = 0.092, 0.232
 
-    # torso (incl. neck and hips): origin at hips
-    chest = sphere((0, 0, 1.18), 0.21, shirt, scale=(1.0, 0.62, 1.25))
-    belly = cyl((0, 0, 0.94), 0.17, 0.22, pants, scale=(1.0, 0.7, 1))
-    neck = cyl((0, 0, 1.44), 0.055, 0.12, skin)
-    torso = join([chest, belly, neck], "Torso")
-    set_origin(torso, (0, 0, 0.86))
+    # legs: thigh (origin hip) > shin (origin knee) > foot (origin ankle)
+    for side, sx in (("L", 1), ("R", -1)):
+        x = LX * sx
+        thigh = limb(x, 0, [(HIP, 0.094, 0.098), (0.76, 0.084, 0.09), (KNEE + 0.02, 0.063, 0.067)], pants)
+        thigh.name = f"Leg{side}"
+        set_origin(thigh, (x, 0, HIP))
+        parent(thigh, root)
+
+        calf = limb(x, 0, [(KNEE, 0.063, 0.067), (0.39, 0.058, 0.068, 0.0, 0.008), (0.16, 0.046, 0.050), (0.10, 0.048, 0.052)],
+                    pants, round_bot=False)
+        sock = cyl((x, 0, 0.10), 0.036, 0.06, skin)
+        shin = join([calf, sock], f"Shin{side}")
+        set_origin(shin, (x, 0, KNEE))
+        parent(shin, thigh)
+
+        toe = sphere((x, -0.065, 0.05), 1, shoe, scale=(0.052, 0.125, 0.058))
+        heel = sphere((x, 0.02, 0.055), 1, shoe, scale=(0.047, 0.065, 0.07))
+        sole = box((x, -0.05, 0.011), (0.098, 0.25, 0.022), leather)
+        for o in (toe, heel):
+            for v in o.data.vertices:  # flat underside, resting on the sole
+                v.co.z = max(v.co.z, 0.012 - o.location.z)
+        foot = join([toe, heel, sole], f"Foot{side}")
+        set_origin(foot, (x, 0, ANKLE))
+        parent(foot, shin)
+
+    # torso: an empty at the hips, so arms and head never inherit the girth scale put on Body
+    torso = empty("Torso", (0, 0, HIP))
     parent(torso, root)
+    body = loft("Body", [
+        (0.79, 0.060, 0.070), (0.83, 0.125, 0.095), (0.90, 0.172, 0.112), (0.97, 0.166, 0.110),
+        (1.03, 0.148, 0.100), (1.10, 0.152, 0.102), (1.20, 0.172, 0.115, 0, -0.008),
+        (1.29, 0.186, 0.121, 0, -0.012), (1.35, 0.192, 0.112, 0, -0.006), (1.39, 0.19, 0.094), (1.415, 0.15, 0.082),
+        (1.43, 0.100, 0.072), (1.455, 0.062, 0.058),
+    ], segs=28, material=shirt)
+    body.data.materials.append(pants)
+    assign_band(body, 0.0, 1.0, 1)
+    belt = loft("Belt", [(0.985, 0.170, 0.113), (0.99, 0.174, 0.117), (1.02, 0.166, 0.112), (1.025, 0.160, 0.108)], segs=28, material=leather)
+    bk = box((0, -0.116, 1.005), (0.05, 0.012, 0.04), buckle)
+    collar = loft("Collar", [(1.435, 0.085, 0.07), (1.44, 0.09, 0.076), (1.475, 0.068, 0.064), (1.48, 0.058, 0.055)], segs=20, material=shirt)
+    neck = limb(0, 0.005, [(1.53, 0.05, 0.052), (1.42, 0.054, 0.056)], skin, round_top=False, round_bot=False)
+    body = join([body, belt, bk, collar, neck], "Body")
+    set_origin(body, (0, 0, HIP))
+    parent(body, torso)
 
-    # arms: origin at shoulder, hang down
+    # arms: upper (origin shoulder) > forearm with the hand (origin elbow)
     for side, sx in (("L", 1), ("R", -1)):
-        x = 0.235 * sx
-        upper = cyl((x, 0, 1.22), 0.06, 0.34, shirt, r2=0.05)
-        fore = cyl((x, 0, 0.92), 0.05, 0.30, skin, r2=0.045)
-        hand = sphere((x, 0, 0.74), 0.055, skin, scale=(0.8, 0.6, 1.2))
-        shoulder = sphere((x, 0, 1.36), 0.075, shirt)
-        arm = join([shoulder, upper, fore, hand], f"Arm{side}")
-        set_origin(arm, (x, 0, 1.37))
+        x = AX * sx
+        shoulder = sphere((x, 0, SHO), 0.062, shirt)
+        upper = limb(x, 0, [(SHO, 0.057, 0.059), (ELB + 0.01, 0.047, 0.049)], shirt)
+        arm = join([shoulder, upper], f"Arm{side}")
+        set_origin(arm, (x, 0, SHO))
         parent(arm, torso)
+
+        fore = limb(x, 0, [(ELB, 0.045, 0.047), (1.02, 0.043, 0.046), (0.875, 0.030, 0.034)], skin)
+        palm = sphere((x, -0.004, 0.815), 1, skin, scale=(0.021, 0.042, 0.052), seg=16, rings=10)
+        fingers = sphere((x - 0.004 * sx, -0.002, 0.768), 1, skin, scale=(0.017, 0.038, 0.046), seg=16, rings=10)
+        thumb = sphere((x - 0.006 * sx, -0.046, 0.80), 1, skin, scale=(0.014, 0.015, 0.034), seg=12, rings=8)
+        fa = join([fore, palm, fingers, thumb], f"Fore{side}")
+        set_origin(fa, (x, 0, ELB))
+        parent(fa, arm)
 
     # head: origin at neck
     hc = Vector((0, 0, 1.60))
-    skull = sphere(hc, 0.14, skin, scale=(0.92, 1.0, 1.1))
-    ears = [sphere((0.128 * s, 0.01, 1.60), 0.035, skin, scale=(0.5, 1, 1.2)) for s in (1, -1)]
-    nose = sphere((0, -0.14, 1.585), 0.025, skin, scale=(0.8, 1.0, 1.2))
-    head = join([skull, nose] + ears, "Head")
+    skull = sphere(hc, 0.14, skin, scale=(0.90, 0.99, 1.10))
+    jaw = sphere((0, -0.022, 1.525), 0.1, skin, scale=(0.86, 0.95, 0.80))
+    ears = [sphere((0.126 * s, 0.012, 1.60), 0.035, skin, scale=(0.45, 0.9, 1.25)) for s in (1, -1)]
+    nose = sphere((0, -0.142, 1.59), 0.025, skin, scale=(0.75, 1.0, 1.5))
+    nose_tip = sphere((0, -0.15, 1.572), 0.021, skin, scale=(1.1, 0.9, 0.8))
+    head = join([skull, jaw, nose, nose_tip] + ears, "Head")
     set_origin(head, (0, 0, 1.47))
     parent(head, torso)
 
@@ -336,9 +430,9 @@ def build_human():
     parent(join([sphere((0, 0.06, 1.77), 0.065, hair)], "HairBun"), head)
     parent(join([box((0, 0.01, 1.74), (0.025, 0.24, 0.12), hair)], "HairMohawk"), head)
 
-    t1 = box((0, -0.135, 1.22), (0.035, 0.01, 0.05), tie)
-    t2 = box((0, -0.135, 1.10), (0.05, 0.01, 0.2), tie)
-    parent(join([t1, t2], "Tie"), torso)
+    t1 = box((0, -0.108, 1.405), (0.04, 0.02, 0.045), tie)
+    t2 = box((0, -0.136, 1.285), (0.05, 0.01, 0.2), tie, rot=(0.1, 0, 0))
+    parent(join([t1, t2], "Tie"), body)
 
     export("human")
 
@@ -689,7 +783,8 @@ def build_alley():
         # side walls of the room
         box((s * 9.5, 22, 4), (0.4, 80, 8), wall)
         # kickback plates near the pins
-        box((s * (LANE_HALF + GUTTER_W + 0.1), LANE_END - 2, 1.2), (0.2, 7, 2.4), metal)
+        # (inner face sits 3 cm proud of the capping strip so the two never share a surface)
+        box((s * (LANE_HALF + GUTTER_W + 0.07), LANE_END - 2, 1.2), (0.2, 7, 2.4), metal)
 
     # pit and back wall
     PW = LANE_HALF * 2 + 2 * GUTTER_W + 0.4
@@ -712,7 +807,10 @@ def build_alley():
     sb.location = (0, LANE_END - 6.0, 3.5)
 
     # floor beyond the lane area and ceiling beams
-    box((0, (LANE_END - 18) / 2, -0.05), (19, LANE_END + 18, 0.05), floor).name = "Floor"
+    # room floor only outside the lane + gutters, so it never slices through the gutter channels
+    for s2 in (1, -1):
+        box((s2 * (LANE_HALF + GUTTER_W + 0.5 + 2.5), (LANE_END - 18) / 2, -0.05), (5.0, LANE_END + 18, 0.05), floor).name = "Floor"
+        box((s2 * (LANE_HALF + GUTTER_W + 0.25 + 3.25), (LANE_END - 18) / 2, -0.05), (6.5, LANE_END + 18, 0.05), floor)
 
     # ball return rack behind the bowler (Blender y = -12 -> game z = +12)
     box((0, -12, 0.45), (7.6, 1.1, 0.9), metal).name = "RackBase"

@@ -5,7 +5,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Sfx } from "./audio.js?v=3";
-import { Fx, SickShader, floorY } from "./fx.js?v=3";
+import { Fx, SickShader, floorY } from "./fx.js?v=4";
 import { BALLS } from "./balls.js?v=3";
 import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=10";
 
@@ -337,6 +337,7 @@ function obit(text) {
 
 // ------------------------------------------------------------ throw
 function startThrow(speed, angle, hook, sweet = false) {
+  crackText.n = 0;
   if (G.mode !== "aim") return;
   const err = sweet ? 0.0012 : 0.0035;
   angle += (Math.random() + Math.random() - 1) * err;
@@ -369,6 +370,7 @@ const BONES = {
   ArmL: ["HUMERUS", "ELBOW", "WRIST"], ArmR: ["HUMERUS", "ELBOW", "WRIST"], LegL: ["FEMUR", "TIBIA", "KNEECAP"], LegR: ["FEMUR", "TIBIA", "KNEECAP"],
 };
 const wp = new THREE.Vector3();
+const crackText = { n: 0, t: 0 }; // bone-crack labels shown this throw
 
 function injure(h, sev, nx, nz) {
   const nBreaks = sev > 4.5 ? Math.min(4, 1 + Math.floor((sev - 4.5) / 2.2)) : 0;
@@ -380,9 +382,13 @@ function injure(h, sev, nx, nz) {
     const part = h.parts[partName];
     part.getWorldPosition(wp);
     wp.y += 0.2;
+    // one label per person, a few per throw, spaced out: the crunch sound carries the rest
+    const now = performance.now(), label = i === 0 && crackText.n < 3 && now - crackText.t > 350;
+    if (label) { crackText.n++; crackText.t = now; }
+    const at = wp.clone();
     setTimeout(() => {
       sfx.crack(clamp(sev / 9, 0.4, 1), h.x / 3);
-      fx.float(wp, `CRACK! ${bone}`, "crack");
+      if (label) fx.float(at, `CRACK! ${bone}`, "crack");
     }, i * 90);
     fx.bonesBurst(wp, 3 + Math.floor(sev / 3), 2 + sev * 0.3);
     fx.bloodBurst(wp, 5 + Math.floor(sev), 2 + sev * 0.35, new THREE.Vector3(nx, 0.3, nz));
@@ -444,7 +450,7 @@ function stagger(h, vx, vz) {
   h.wdx = vx / s; h.wdz = vz / s; h.wob = 1;
   sfx.thud(0.25, h.pan);
   if (Math.random() < 0.5) sfx.gasp(h.pitch, h.pan);
-  h.parts.Head.getWorldPosition(wp); fx.float(wp, pick(["*wobbles*", "STILL STANDING", "*stumbles*"]), "bubble");
+  bubble(h, pick(["*wobbles*", "STILL STANDING", "*stumbles*"]));
 }
 function survives(h, impulse) {
   if (impulse > 1.9) return false;
@@ -602,11 +608,12 @@ function predictX(z) {
 }
 
 // ------------------------------------------------------------ human behaviour
+// at most two speech bubbles over heads at a time, so the screen stays readable
 let bubbleCount = 0;
 function bubble(h, text) {
-  if (bubbleCount >= 3) return;
+  if (bubbleCount >= 2) return;
   bubbleCount++;
-  setTimeout(() => bubbleCount--, 1900);
+  setTimeout(() => bubbleCount--, 2400);
   h.parts.Head.getWorldPosition(wp);
   wp.y += 0.45;
   fx.float(wp, text, "bubble");
@@ -663,8 +670,7 @@ function animateHumans(dt, T) {
         h.fainted = true;
         knock(h, rand(-0.4, 0.4), -0.9, 0.9, "faint");
         h.injuries.push("fainted");
-        h.parts.Head.getWorldPosition(wp);
-        fx.float(wp, "*faints*", "bubble");
+        bubble(h, "*faints*");
       }
     }
 
@@ -801,10 +807,12 @@ function updateSweep(dt) {
       fresh.push(h);
     }
     G.freshList = fresh;
-    if (fresh.length) setTimeout(() => {
-      for (const h of fresh.slice(0, 4)) { h.parts.Head.getWorldPosition(wp); wp.y += 0.4; fx.float(wp, `${h.id.name} · ${h.id.pers.title}`, "tag"); }
+    // name tags: two at most per reset, a survivor first
+    const tagged = survivors.slice(0, 2);
+    for (const s of tagged) { s.parts.Head.getWorldPosition(wp); fx.float(wp, `${s.id.name} survived ×${s.survived}`, "tag"); }
+    if (fresh.length && tagged.length < 2) setTimeout(() => {
+      for (const h of fresh.slice(0, 2 - tagged.length)) { h.parts.Head.getWorldPosition(wp); wp.y += 0.4; fx.float(wp, `${h.id.name} · ${h.id.pers.title}`, "tag"); }
     }, 900);
-    for (const s of survivors) { s.parts.Head.getWorldPosition(wp); fx.float(wp, `${s.id.name} survived ×${s.survived}`, "tag"); }
   }
   if (reset && G.didReset) {
     for (const h of G.freshList) {

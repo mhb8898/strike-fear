@@ -123,11 +123,13 @@ export class Fx {
   // ------------------------------------------------------------ text over the world
   float(pos, text, cls = "crack") {
     if (cls.startsWith("crack") && this.labels.filter((l) => l.crack).length >= 4) return;
+    // speech bubbles and name tags over heads: two on screen at once is plenty
+    if ((cls === "bubble" || cls === "tag") && this.labels.filter((l) => l.cls === cls).length >= 2) return;
     pos = pos.clone(); pos.x += rand(-0.35, 0.35); pos.y += rand(-0.1, 0.4);
     const el = document.createElement("div");
     el.className = "float " + cls; el.textContent = text;
     this.layer.appendChild(el);
-    this.labels.push({ el, p: pos.clone(), t: 0, life: cls === "bubble" ? 1.9 : 1.3, rise: cls === "bubble" ? 0.15 : 0.9, crack: cls.startsWith("crack") });
+    this.labels.push({ el, p: pos.clone(), t: 0, life: cls === "bubble" ? 1.9 : 1.3, rise: cls === "bubble" ? 0.15 : 0.9, crack: cls.startsWith("crack"), cls });
   }
 
   // ------------------------------------------------------------ update

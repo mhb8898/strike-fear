@@ -282,6 +282,64 @@ def build_human():
     face_scream = join([m_open, teeth] + brows, "FaceScream")
     parent(face_scream, head)
 
+    # grin face (the hysterical laugher): wide mouth, brows high
+    g_mouth = sphere((0, -0.12, 1.53), 0.05, mouth, scale=(1.5, 0.4, 0.55))
+    g_teeth = box((0, -0.14, 1.545), (0.11, 0.012, 0.022), tooth)
+    g_brows = [box((0.05 * s, -0.126, 1.71), (0.05, 0.01, 0.012), brow, rot=(0, 0.2 * s, 0)) for s in (1, -1)]
+    join([g_mouth, g_teeth] + g_brows, "FaceGrin").parent = None
+    parent(bpy.data.objects["FaceGrin"], head)
+
+    # crying face: wobbly mouth, tears streaming
+    tear = mat("Tear", (0.5, 0.75, 1.0), 0.05, emit=(0.3, 0.5, 0.9), emit_strength=0.6)
+    c_mouth = sphere((0, -0.125, 1.52), 0.04, mouth, scale=(1.1, 0.4, 0.6))
+    c_tears = [sphere((0.055 * s, -0.135, 1.56), 0.012, tear, scale=(0.8, 0.6, 3.0)) for s in (1, -1)]
+    c_brows = [box((0.05 * s, -0.128, 1.69), (0.05, 0.01, 0.012), brow, rot=(0, -0.55 * s, 0)) for s in (1, -1)]
+    fc = join([c_mouth] + c_tears + c_brows, "FaceCry")
+    parent(fc, head)
+
+    # angry face (the macho one): gritted teeth, brows down
+    a_mouth = box((0, -0.13, 1.525), (0.075, 0.02, 0.035), mouth)
+    a_teeth = box((0, -0.141, 1.525), (0.068, 0.006, 0.026), tooth)
+    a_brows = [box((0.05 * s, -0.128, 1.67), (0.055, 0.01, 0.014), brow, rot=(0, 0.5 * s, 0)) for s in (1, -1)]
+    fa = join([a_mouth, a_teeth] + a_brows, "FaceAngry")
+    parent(fa, head)
+
+    # accessories (toggled per person in game)
+    black = mat("HatBlack", (0.03, 0.03, 0.03), 0.6)
+    hatc = mat("HatColor", (0.6, 0.6, 0.6), 0.7)  # tinted in game
+    yellow = mat("HardHat", (0.9, 0.7, 0.05), 0.4)
+    frame = mat("GlassFrame", (0.05, 0.05, 0.05), 0.3)
+    tie = mat("Tie", (0.55, 0.05, 0.05), 0.5)
+
+    top = cyl((0, 0.01, 1.84), 0.11, 0.24, black)
+    brim = cyl((0, 0.01, 1.73), 0.19, 0.015, black)
+    parent(join([top, brim], "HatTop"), head)
+
+    cap_dome = sphere((0, 0.01, 1.70), 0.15, hatc, scale=(1, 1.05, 0.62))
+    visor = box((0, -0.16, 1.69), (0.2, 0.14, 0.012), hatc)
+    parent(join([cap_dome, visor], "HatCap"), head)
+
+    hh = sphere((0, 0.0, 1.70), 0.165, yellow, scale=(1, 1.08, 0.8))
+    hb = cyl((0, -0.02, 1.68), 0.2, 0.012, yellow, scale=(1, 1.15, 1))
+    parent(join([hh, hb], "HatHard"), head)
+
+    rings = []
+    for s in (1, -1):
+        bpy.ops.mesh.primitive_torus_add(major_radius=0.034, minor_radius=0.005, location=(0.05 * s, -0.148, 1.625), rotation=(math.pi / 2, 0, 0))
+        rings.append(finish(bpy.context.active_object, frame))
+    rings.append(box((0, -0.15, 1.632), (0.03, 0.006, 0.006), frame))
+    rings += [box((0.088 * s, -0.08, 1.63), (0.006, 0.14, 0.006), frame) for s in (1, -1)]
+    parent(join(rings, "Glasses"), head)
+
+    parent(join([sphere((0, -0.07, 1.47), 0.11, hair, scale=(1.0, 0.75, 0.9))], "Beard"), head)
+    parent(join([box((0, -0.138, 1.567), (0.075, 0.015, 0.016), hair)], "Mustache"), head)
+    parent(join([sphere((0, 0.06, 1.77), 0.065, hair)], "HairBun"), head)
+    parent(join([box((0, 0.01, 1.74), (0.025, 0.24, 0.12), hair)], "HairMohawk"), head)
+
+    t1 = box((0, -0.135, 1.22), (0.035, 0.01, 0.05), tie)
+    t2 = box((0, -0.135, 1.10), (0.05, 0.01, 0.2), tie)
+    parent(join([t1, t2], "Tie"), torso)
+
     export("human")
 
 
@@ -347,62 +405,183 @@ def build_pin():
     export("pin")
 
 
-# ---------------------------------------------------------------- ball
-def build_ball():
-    reset()
-    m = bpy.data.materials.new("BallMarble")
+# ---------------------------------------------------------------- balls
+def tex_image(name, rgb, emit=None):
+    Hh, W = rgb.shape[:2]
+    img = bpy.data.images.new(name, W, Hh)
+    rgba = np.concatenate([np.clip(rgb, 0, 1), np.ones((Hh, W, 1))], axis=2).astype(np.float32)
+    img.pixels.foreach_set(rgba.ravel())
+    img.pack()
+    return img
+
+
+def img_mat(name, base_img, rough=0.2, emit_img=None, metal=0.0):
+    m = bpy.data.materials.new(name)
     m.use_nodes = True
     nt = m.node_tree
     p = nt.nodes["Principled BSDF"]
-    p.inputs["Roughness"].default_value = 0.15
-    # bake a marbled texture with numpy so it survives glTF export
-    W, Hh = 512, 256
+    p.inputs["Roughness"].default_value = rough
+    p.inputs["Metallic"].default_value = metal
+    t = nt.nodes.new("ShaderNodeTexImage"); t.image = base_img
+    nt.links.new(t.outputs["Color"], p.inputs["Base Color"])
+    if emit_img is not None:
+        e = nt.nodes.new("ShaderNodeTexImage"); e.image = emit_img
+        nt.links.new(e.outputs["Color"], p.inputs["Emission Color"])
+        p.inputs["Emission Strength"].default_value = 1.0
+    return m
+
+
+def uvgrid(W=512, Hh=256):
     yy, xx = np.mgrid[0:Hh, 0:W].astype(np.float32)
-    u, v = xx / W, yy / Hh
-    rng = np.random.default_rng(7)
+    return xx / W, yy / Hh
+
+
+def marble_rgb(seed, base, vein, W=512, Hh=256):
+    u, v = uvgrid(W, Hh)
+    rng = np.random.default_rng(seed)
     n = np.zeros_like(u)
     for octave in range(5):
         f = 2 ** octave
         ph = rng.uniform(0, 6.28, 4)
         n += (np.sin(u * 6.28 * f * 2 + ph[0] + np.sin(v * 6.28 * f + ph[1]) * 2)
               * np.cos(v * 6.28 * f * 1.5 + ph[2] + np.sin(u * 6.28 * f * 2 + ph[3]))) / f
-    marble = np.abs(np.sin(n * 3.0 + u * 12.0))
-    base = np.array([0.10, 0.0, 0.01])
-    vein = np.array([0.55, 0.03, 0.04])
-    col = base[None, None, :] * (1 - marble[..., None]) + vein[None, None, :] * marble[..., None] ** 3
-    img = bpy.data.images.new("BallMarble", W, Hh)
-    rgba = np.concatenate([col, np.ones((Hh, W, 1))], axis=2).astype(np.float32)
-    img.pixels.foreach_set(rgba.ravel())
-    img.pack()
-    tex = nt.nodes.new("ShaderNodeTexImage")
-    tex.image = img
-    nt.links.new(tex.outputs["Color"], p.inputs["Base Color"])
+    k = np.abs(np.sin(n * 3.0 + u * 12.0))[..., None] ** 3
+    return np.array(base)[None, None] * (1 - k) + np.array(vein)[None, None] * k, k[..., 0]
 
-    R = 0.5
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=R)
-    ball = bpy.context.active_object
-    ball.name = "Ball"
-    ball.data.materials.append(m)
+
+def cracks(seed, W=512, Hh=256, npts=40):
+    """Voronoi edge mask, 1 on the cracks."""
+    u, v = uvgrid(W, Hh)
+    rng = np.random.default_rng(seed)
+    px, py = rng.uniform(0, 1, npts), rng.uniform(0, 1, npts)
+    du = np.abs(u[..., None] - px); du = np.minimum(du, 1 - du) * 2
+    dv = v[..., None] - py
+    d = np.sqrt(du ** 2 + dv ** 2)
+    d.sort(axis=-1)
+    edge = d[..., 1] - d[..., 0]
+    return np.clip(1 - edge / 0.012, 0, 1)
+
+
+def new_ball(name, material, holes=True, seg=48):
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=seg, ring_count=32, radius=0.5)
+    b = bpy.context.active_object
+    b.name = name; b.data.name = name
+    b.data.materials.append(material)
     bpy.ops.object.shade_smooth()
-    # finger holes (boolean)
-    hole_mat = mat("BallHole", (0.01, 0.0, 0.0), 0.9)
-    for (x, z, r) in ((-0.09, 0.30, 0.045), (0.09, 0.30, 0.045), (0.0, 0.08, 0.055)):
-        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=r, depth=0.6, location=(x, 0, z), rotation=(math.pi / 2, 0, 0))
+    if holes:
+        hole_mat = mat("BallHole", (0.01, 0.0, 0.0), 0.9)
+        cut(b, [((-0.09, 0.30), 0.045), ((0.09, 0.30), 0.045), ((0.0, 0.08), 0.055)], hole_mat)
+    return b
+
+
+def cut(obj, holes, hole_mat):
+    for ((x, z), r) in holes:
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=r, depth=0.6, location=(x, -0.42, z), rotation=(math.pi / 2, 0, 0))
         c = bpy.context.active_object
-        c.location.y = -0.42
         c.data.materials.append(hole_mat)
-        mod = ball.modifiers.new("hole", "BOOLEAN")
-        mod.object = c
-        mod.operation = "DIFFERENCE"
-        bpy.context.view_layer.objects.active = ball
-        bpy.ops.object.modifier_apply(modifier=mod.name)
-        bpy.data.objects.remove(c)
+        boolean(obj, c)
+
+
+def boolean(obj, cutter):
+    mod = obj.modifiers.new("cut", "BOOLEAN")
+    mod.object = cutter
+    mod.operation = "DIFFERENCE"
+    mod.material_mode = "TRANSFER"
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    bpy.data.objects.remove(cutter)
+
+
+def build_ball():
+    reset()
+    # 1. Old Faithful: red marble
+    rgb, _ = marble_rgb(7, [0.10, 0.0, 0.01], [0.55, 0.03, 0.04])
+    new_ball("Ball_Marble", img_mat("Marble", tex_image("Marble", rgb), 0.15))
+
+    # 2. Skull: bone with cracks, carved sockets and teeth
+    u, v = uvgrid()
+    cr = cracks(11)
+    bone = np.array([0.86, 0.80, 0.66])[None, None] * (0.85 + 0.15 * np.sin(u * 40 + np.sin(v * 30) * 2)[..., None])
+    bone = bone * (1 - 0.6 * cr[..., None])
+    sk = new_ball("Ball_Skull", img_mat("Bone", tex_image("Bone", bone), 0.6), holes=False)
+    socket = mat("Socket", (0.02, 0.0, 0.0), 1.0)
+    for s in (1, -1):
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=0.13, location=(0.15 * s, -0.47, 0.08))
+        c = bpy.context.active_object; c.data.materials.append(socket); boolean(sk, c)
+    bpy.ops.mesh.primitive_cone_add(vertices=3, radius1=0.06, depth=0.3, location=(0, -0.5, -0.08), rotation=(math.pi / 2, 0, 0))
+    c = bpy.context.active_object; c.data.materials.append(socket); boolean(sk, c)
+    for i in range(6):
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(-0.125 + i * 0.05, -0.47, -0.25))
+        c = bpy.context.active_object; c.scale = (0.012, 0.15, 0.07); c.data.materials.append(socket); boolean(sk, c)
+    cut(sk, [((-0.08, 0.38), 0.04), ((0.08, 0.38), 0.04)], socket)  # holes on the crown
+    sk.rotation_euler = (0, 0, 0)
+
+    # 3. Eyeball: veined white, iris and pupil look down the lane (+Y)
+    rng = np.random.default_rng(5)
+    white = np.ones((256, 512, 3)) * np.array([0.93, 0.90, 0.86])
+    yy, xx = np.mgrid[0:256, 0:512]
+    for _ in range(26):  # random veins as wobbly lines
+        x0, y0 = rng.uniform(0, 512), rng.uniform(0, 256)
+        ang = rng.uniform(0, 6.28)
+        for t in range(120):
+            ang += rng.normal(0, 0.25)
+            x0 = (x0 + np.cos(ang) * 2) % 512; y0 = np.clip(y0 + np.sin(ang) * 2, 0, 255)
+            w = 1.6 * (1 - t / 120) + 0.4
+            m = (xx - x0) ** 2 + (yy - y0) ** 2 < w * w
+            white[m] = [0.6, 0.05, 0.05]
+    eye_white = img_mat("EyeballWhite", tex_image("EyeballWhite", white), 0.08)
+    eb = new_ball("Ball_Eye", eye_white, holes=False)
+    iris = mat("Iris", (0.15, 0.55, 0.25), 0.1, emit=(0.05, 0.3, 0.1), emit_strength=1.5)
+    pup = mat("EyePupil", (0.0, 0.0, 0.0), 0.05)
+    ir = cyl((0, 0.455, 0), 0.24, 0.1, iris, rot=(math.pi / 2, 0, 0), verts=40, scale=(1, 1, 1))
+    ir.scale = (1, 1, 1)
+    pu = cyl((0, 0.5, 0), 0.11, 0.04, pup, rot=(math.pi / 2, 0, 0), verts=32)
+    eye = join([eb, ir, pu], "Ball_Eye")
+
+    # 4. Black Hole: black with violet emissive swirl
+    u, v = uvgrid()
+    sw = np.abs(np.sin(u * 6.28 * 3 + np.sin(v * 9) * 3 + v * 14)) ** 18
+    base = np.zeros((256, 512, 3)) + 0.015
+    emit = sw[..., None] * np.array([0.6, 0.1, 1.0])[None, None]
+    new_ball("Ball_Void", img_mat("Void", tex_image("VoidBase", base + emit * 0.3), 0.1, tex_image("VoidEmit", emit)))
+
+    # 5. Bloodmoon: cracked rock, glowing lava in the cracks
+    cr = cracks(23, npts=55)
+    rock = np.array([0.08, 0.05, 0.05])[None, None] * (0.7 + 0.3 * np.random.default_rng(2).random((256, 512, 1)))
+    glow = cr[..., None] * np.array([1.0, 0.25, 0.02])[None, None]
+    new_ball("Ball_Lava", img_mat("Lava", tex_image("LavaBase", rock + glow * 0.5), 0.7, tex_image("LavaEmit", glow * 2)))
+
+    # 6. Jack: ribbed pumpkin with a carved, glowing face (no finger holes)
+    orange = mat("Pumpkin", (0.85, 0.32, 0.02), 0.5)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=48, ring_count=32, radius=0.5)
+    pk = bpy.context.active_object
+    for vv in pk.data.vertices:
+        p = vv.co
+        a = math.atan2(p.y, p.x)
+        r = 1 - 0.05 * (0.5 + 0.5 * math.cos(a * 10)) ** 2
+        p.x *= r; p.y *= r; p.z *= 0.88
+    pk.data.materials.append(orange)
+    bpy.ops.object.shade_smooth()
+    glowm = mat("PumpkinGlow", (1.0, 0.7, 0.1), 0.5, emit=(1.0, 0.55, 0.05), emit_strength=6)
+    face = []
+    for s in (1, -1):
+        bpy.ops.mesh.primitive_cone_add(vertices=3, radius1=0.09, depth=0.05, location=(0.16 * s, -0.43, 0.1), rotation=(math.pi / 2, 0, 0))
+        face.append(finish(bpy.context.active_object, glowm, smooth=False))
+    for i in range(5):
+        z = -0.15 if i % 2 == 0 else -0.11
+        face.append(box((-0.16 + i * 0.08, -0.44, z), (0.07, 0.05, 0.06), glowm))
+    stem = cyl((0, 0, 0.47), 0.05, 0.16, mat("Stem", (0.2, 0.15, 0.05), 0.8), r2=0.03, verts=8)
+    join([pk] + face + [stem], "Ball_Pumpkin")
+
+    # all balls share the origin; the game clones and places them
     export("ball")
 
 
 # ---------------------------------------------------------------- alley
 LANE_HALF = 2.4
-GUTTER_W = 0.62
+GUTTER_W = 1.1
 LANE_END = 59.5   # Blender +Y where the deck ends and the pit begins
 APPROACH = -14.0
 
@@ -513,7 +692,11 @@ def build_alley():
         box((s * (LANE_HALF + GUTTER_W + 0.1), LANE_END - 2, 1.2), (0.2, 7, 2.4), metal)
 
     # pit and back wall
-    box((0, LANE_END + 2.2, -0.6), (LANE_HALF * 2 + 2 * GUTTER_W + 0.4, 4.4, 1.2), black).name = "Pit"
+    PW = LANE_HALF * 2 + 2 * GUTTER_W + 0.4
+    box((0, LANE_END + 2.2, -2.25), (PW, 4.4, 1.5), black).name = "Pit"
+    box((0, LANE_END + 0.05, -0.8), (PW, 0.1, 1.5), black).name = "PitLip"
+    for s in (1, -1):
+        box((s * (PW / 2 + 2.9), LANE_END + 2.5, -0.05), (5.8, 5.0, 0.05), floor)
     box((0, LANE_END + 4.6, 2.5), (LANE_HALF * 2 + 2 * GUTTER_W + 1.0, 0.4, 7), black).name = "PitCurtain"
 
     # pinsetter hood (masking unit) above the pins, with a glowing slit
@@ -529,7 +712,13 @@ def build_alley():
     sb.location = (0, LANE_END - 6.0, 3.5)
 
     # floor beyond the lane area and ceiling beams
-    box((0, 22, -0.05), (19, 80, 0.05), floor).name = "Floor"
+    box((0, (LANE_END - 18) / 2, -0.05), (19, LANE_END + 18, 0.05), floor).name = "Floor"
+
+    # ball return rack behind the bowler (Blender y = -12 -> game z = +12)
+    box((0, -12, 0.45), (7.6, 1.1, 0.9), metal).name = "RackBase"
+    for dy in (-0.32, 0.32):
+        cyl((0, -12 + dy, 0.95), 0.05, 7.6, trim, rot=(0, math.pi / 2, 0), verts=10)
+    box((0, -12.7, 1.6), (7.6, 0.2, 2.2), hood).name = "RackHood"
     for i in range(9):
         box((0, -10 + i * 9, 7.8), (19, 0.5, 0.5), wall)
 

@@ -1,24 +1,34 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { Sfx } from "./audio.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { Sfx } from "./audio.js?v=2";
+import { Fx, SickShader, floorY } from "./fx.js?v=2";
+import { BALLS } from "./balls.js?v=2";
+import { makeIdentity, resetPool, poseHuman, faceFor, FACES, ACCESSORIES } from "./people.js?v=2";
 
 // ------------------------------------------------------------ world constants (metres)
 const LANE_HALF = 2.4;
-const GUTTER_X = 2.71;
+const GUTTER_X = 2.95;           // centre of the gutter channel
 const LANE_END = -59.5;          // deck ends, pit begins
-const HEAD_Z = -54;              // head human
+const HEAD_Z = -54;
 const ROW = 1.13, SPACING = 1.3;
 const BALL_R = 0.5, HUMAN_R = 0.3, HUMAN_H = 1.7;
-const OIL_END = -18;             // hook starts biting past here
-const PIN_Z = 2.6;               // bowler stands here
-const HAND_OFFSET = 1.2;         // ball sits this far right of the bowler's centre
+const OIL_END = -18;
+const PIN_Z = 2.6;
+const HAND_OFFSET = 1.2;
 const BX_MAX = LANE_HALF - BALL_R - 0.05;
+const RACK_Z = 12, RACK_Y = 1.45;
+const LIFT_UP = 1.45;            // survivors are hauled this high (stays under the hood)
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const rand = (a, b) => a + Math.random() * (b - a);
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
 
 // ------------------------------------------------------------ renderer / scene
 const canvas = $("c");
@@ -35,8 +45,13 @@ scene.background = new THREE.Color(0x030102);
 scene.fog = new THREE.FogExp2(0x050203, 0.016);
 const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 200);
 
-scene.add(new THREE.HemisphereLight(0x3a2638, 0x0a0505, 0.9));
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const sick = new ShaderPass(SickShader);
+composer.addPass(sick);
+composer.addPass(new OutputPass());
 
+scene.add(new THREE.HemisphereLight(0x3a2638, 0x0a0505, 0.9));
 const rackSpot = new THREE.SpotLight(0xffd2a0, 420, 0, 0.55, 0.55, 2);
 rackSpot.position.set(0, 8, -51);
 rackSpot.target.position.set(0, 0, -55.6);
@@ -45,7 +60,6 @@ rackSpot.shadow.mapSize.set(1024, 1024);
 rackSpot.shadow.camera.near = 2; rackSpot.shadow.camera.far = 20;
 rackSpot.shadow.bias = -0.0005;
 scene.add(rackSpot, rackSpot.target);
-
 const redLights = [];
 for (const z of [-6, -20, -34, -46]) {
   const l = new THREE.PointLight(0xff2a14, 26, 0, 2);
@@ -59,10 +73,14 @@ const faceLight = new THREE.PointLight(0xff4020, 0, 0, 2);
 scene.add(faceLight);
 const ballLight = new THREE.PointLight(0xff3018, 6, 6, 2);
 scene.add(ballLight);
+const selSpot = new THREE.SpotLight(0xfff0e0, 0, 0, 0.35, 0.6, 2);
+selSpot.position.set(0, 5.5, RACK_Z - 2);
+scene.add(selSpot, selSpot.target);
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
+  composer.setSize(w, h);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
@@ -71,16 +89,15 @@ resize();
 
 // ------------------------------------------------------------ assets
 const sfx = new Sfx();
+const fx = new Fx(scene, camera, sfx);
 const loader = new GLTFLoader();
 const load = (n) => loader.loadAsync(`assets/${n}.glb`);
 
-let humanTpl, pinRoot, pinArmR, pinArmL, ballMesh, sweepBar, spectatorTpl;
-const humans = [];
+let humanTpl, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
+const ballTpl = {}, gameBall = {}, rackBall = {};
+let ballMesh = null;
+const slots = [];         // 10 humans, one per rack spot
 const spectators = [];
-
-const SHIRTS = [0x7a1c1c, 0x2c4a6e, 0x3d5e3a, 0xb08a3c, 0x5b3a6e, 0xd0c8b8, 0x24343c, 0x8a4a2a, 0x6e6e6e, 0x1e1e2a];
-const HAIRS = [0x1a120c, 0x3a2414, 0x6b4a2a, 0xa88a50, 0x2a2a2a, 0x701c10, 0x0c0c0c];
-const SKINS = [0xc99a7a, 0xb07c5a, 0x8a5a3c, 0xe0b898, 0x5e3c28, 0xd4a888];
 
 function need(root, name) {
   const o = root.getObjectByName(name);
@@ -90,24 +107,19 @@ function need(root, name) {
 
 async function loadAll() {
   const [h, p, b, a] = await Promise.all(["human", "pin", "ball", "alley"].map(load));
-
-  // alley
   a.scene.traverse((o) => {
     if (o.isMesh) {
       o.receiveShadow = true;
-      const m = o.material;
-      if (m && m.map) { m.map.anisotropy = renderer.capabilities.getMaxAnisotropy(); m.roughness = 0.22; }
+      if (o.material && o.material.map) { o.material.map.anisotropy = renderer.capabilities.getMaxAnisotropy(); o.material.roughness = 0.22; }
     }
   });
   scene.add(a.scene);
   sweepBar = need(a.scene, "SweepBar");
   sweepBar.userData.home = sweepBar.position.clone();
 
-  // human template
   humanTpl = need(h.scene, "Human");
-  for (const n of ["LegL", "LegR", "Torso", "ArmL", "ArmR", "Head", "Eyes", "FaceCalm", "FaceScream", "HairShort", "HairLong"]) need(humanTpl, n);
+  for (const n of ["LegL", "LegR", "Torso", "ArmL", "ArmR", "Head", "Eyes", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
 
-  // bowler pin
   pinRoot = need(p.scene, "PinBowler");
   pinArmR = need(pinRoot, "PinArmR");
   pinArmL = need(pinRoot, "PinArmL");
@@ -116,78 +128,103 @@ async function loadAll() {
   spectatorTpl = need(p.scene, "SpectatorPin");
   spectatorTpl.removeFromParent();
 
-  // ball
-  ballMesh = need(b.scene, "Ball");
-  ballMesh.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-  scene.add(ballMesh);
+  BALLS.forEach((d, i) => {
+    const t = need(b.scene, d.node);
+    t.removeFromParent();
+    ballTpl[d.id] = t;
+    const g = t.clone(true);
+    g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.material = o.material.clone(); o.userData.baseColor = o.material.color.clone(); } });
+    g.userData.blood = 0;
+    g.visible = false;
+    scene.add(g);
+    gameBall[d.id] = g;
+    const r = t.clone(true);
+    r.position.set(-2.9 + i * 1.16, RACK_Y, RACK_Z);
+    r.rotation.y = d.id === "eye" ? 0 : Math.PI;
+    r.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    scene.add(r);
+    rackBall[d.id] = r;
+  });
 
-  buildHumans();
+  for (let i = 0; i < 10; i++) slots.push(null);
   buildSpectators();
 }
 
 // ------------------------------------------------------------ humans
-function rackSpot10() {
+const rackSpots = (() => {
   const out = [];
   for (let r = 0; r < 4; r++) for (let i = 0; i <= r; i++) out.push([(i - r / 2) * SPACING, HEAD_Z - r * ROW]);
   return out;
+})();
+const ropeGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 5).translate(0, 0.5, 0);
+const ropeMat = new THREE.MeshStandardMaterial({ color: 0x2a2018, roughness: 0.9 });
+
+function createHuman(slot, id) {
+  const root = humanTpl.clone(true);
+  const L = id.look;
+  const tint = { Shirt: L.shirt, Pants: L.pants, Hair: L.hair, Skin: L.skin, HatColor: L.shirt };
+  const own = [];
+  const cache = {};
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    const n = o.material.name;
+    if (tint[n] !== undefined) {
+      if (!cache[n]) { cache[n] = o.material.clone(); cache[n].color.setHex(tint[n]); own.push(cache[n]); }
+      o.material = cache[n];
+    }
+  });
+  for (const n of ACCESSORIES) need(root, n).visible = false;
+  if (L.hairStyle) need(root, L.hairStyle).visible = true;
+  if (L.hat) { need(root, L.hat).visible = true; if (L.hairStyle === "HairMohawk" || L.hairStyle === "HairBun") need(root, L.hairStyle).visible = false; }
+  if (L.glasses) need(root, "Glasses").visible = true;
+  if (L.beard) need(root, "Beard").visible = true;
+  if (L.mustache) need(root, "Mustache").visible = true;
+  if (L.tie) need(root, "Tie").visible = true;
+
+  const parts = {};
+  for (const n of ["LegL", "LegR", "Torso", "ArmL", "ArmR", "Head", "Eyes"]) parts[n] = need(root, n);
+  root.scale.setScalar(L.height);
+  parts.Torso.scale.set(L.girth, 1, L.girth);
+  for (const n of ["Head", "ArmL", "ArmR"]) parts[n].scale.set(1 / L.girth, 1, 1 / L.girth);
+  const faces = {};
+  for (const n of FACES) faces[n] = need(root, n);
+
+  root.rotation.y = rand(-0.25, 0.25);
+  const holder = new THREE.Group();
+  holder.add(root);
+  scene.add(holder);
+  const rope = new THREE.Mesh(ropeGeo, ropeMat);
+  rope.visible = false;
+  scene.add(rope);
+  const [x, z] = rackSpots[slot];
+  return {
+    slot, id, g: holder, root, parts, faces, own, rope, home: [x, z],
+    x, z, vx: 0, vz: 0, dx: 0, dz: -1, tip: 0, tipVel: 0, drop: 0, lift: 0,
+    state: "stand", fear: 0.1, panicDone: false, lastDone: false, nervousT: 0, voice: null, landed: false,
+    seed: rand(0, 100), pitch: id.pitch, pan: x / 3, predX: x, tta: 99,
+    broken: [], injuries: [], cut: new Set(), charred: false, survived: id.survived || 0, still: 0, fainted: false,
+  };
 }
 
-function buildHumans() {
-  rackSpot10().forEach(([x, z], i) => {
-    const root = humanTpl.clone(true);
-    const shirt = new THREE.Color(SHIRTS[i % SHIRTS.length]);
-    const hair = new THREE.Color(HAIRS[(i * 3) % HAIRS.length]);
-    const skin = new THREE.Color(SKINS[(i * 5) % SKINS.length]);
-    const cache = {};
-    root.traverse((o) => {
-      if (!o.isMesh) return;
-      o.castShadow = true;
-      const n = o.material.name;
-      if (n === "Shirt" || n === "Hair" || n === "Skin") {
-        if (!cache[n]) {
-          cache[n] = o.material.clone();
-          cache[n].color.copy(n === "Shirt" ? shirt : n === "Hair" ? hair : skin);
-        }
-        o.material = cache[n];
-      }
-    });
-    const longHair = Math.random() < 0.45;
-    need(root, "HairShort").visible = !longHair;
-    need(root, "HairLong").visible = longHair;
-    root.rotation.y = rand(-0.25, 0.25);
-    const holder = new THREE.Group();
-    holder.add(root);
-    scene.add(holder);
-    const parts = {};
-    for (const n of ["LegL", "LegR", "Torso", "ArmL", "ArmR", "Head", "Eyes", "FaceCalm", "FaceScream"]) parts[n] = need(root, n);
-    humans.push({
-      i, g: holder, root, parts, home: [x, z],
-      x, z, vx: 0, vz: 0, dx: 0, dz: -1, tip: 0, tipVel: 0, drop: 0, lift: 0,
-      state: "stand", fear: 0.1, screamed: false, whimpered: 0, voice: null, landed: false,
-      seed: rand(0, 100),
-      pitch: longHair ? rand(560, 760) : rand(330, 470),
-      vowel: Math.random() < 0.6 ? "a" : "e",
-      predX: x,
-    });
-  });
+function disposeHuman(h) {
+  h.g.removeFromParent();
+  h.rope.removeFromParent();
+  for (const m of h.own) m.dispose();
 }
 
 function placeHuman(h) {
-  h.g.position.set(h.x, h.lift - h.drop, h.z);
-  if (h.tip > 0.0001) {
-    const ax = new THREE.Vector3(h.dz, 0, -h.dx).normalize();
-    h.g.quaternion.setFromAxisAngle(ax, h.tip);
-  } else h.g.quaternion.identity();
-}
-
-function resetRack() {
-  for (const h of humans) {
-    [h.x, h.z] = h.home;
-    h.vx = h.vz = 0; h.tip = 0; h.tipVel = 0; h.drop = 0;
-    h.state = "stand"; h.landed = false; h.g.visible = true;
-    h.lift = 7 + h.i * 0.25;
-    h.screamed = false; h.voice = null;
-    placeHuman(h);
+  const L = h.id.look;
+  const lay = Math.sin(h.tip) * 0.15 * L.girth * L.height;
+  h.g.position.set(h.x, h.lift - h.drop + lay, h.z);
+  if (h.tip > 0.0001) h.g.quaternion.setFromAxisAngle(new THREE.Vector3(h.dz, 0, -h.dx).normalize(), h.tip);
+  else h.g.quaternion.identity();
+  const showRope = h.lift > 0.15 && h.state === "stand";
+  h.rope.visible = showRope;
+  if (showRope) {
+    const top = h.lift + 1.78 * L.height;
+    h.rope.position.set(h.x, top, h.z);
+    h.rope.scale.set(1, Math.max(0.1, 8.5 - top), 1);
   }
 }
 
@@ -197,6 +234,7 @@ function buildSpectators() {
       if (Math.random() < 0.18) continue;
       const p = spectatorTpl.clone(true);
       p.position.set(s * (5.0 + row * 1.4) + rand(-0.15, 0.15), 0.5 + row * 1.2, z);
+      p.userData.baseY = p.position.y;
       p.rotation.y = s < 0 ? -Math.PI / 2 : Math.PI / 2;
       p.userData.wob = rand(0, 10);
       scene.add(p);
@@ -207,19 +245,19 @@ function buildSpectators() {
 
 // ------------------------------------------------------------ game state
 const G = {
-  mode: "loading",      // loading | title | aim | windup | roll | settle | sweep | over
-  bx: 0,
-  t: 0,                 // mode timer (real seconds)
+  mode: "loading", t: 0, clock: 0,
+  bx: 0, aim: 0, spin: 0, power: 0, charging: false, chargeT: 0,
   timeScale: 1, slowTarget: 1,
-  frame: 0, ball: 0, rolls: [], standingBefore: 10,
-  freshRack: true,
-  settleT: 0,
-  pending: null,        // what to do after settle: 'sweep' | 'reset' | 'over'
-  impact: false,
+  frame: 0, ball: 0, rolls: [], standingBefore: 10, freshRack: true,
+  settleT: 0, pending: null, impact: false, impactT: undefined,
+  sel: 0, ballDef: BALLS[0], afterSelect: "aim",
+  victims: 0, crowd: null, best: 0,
 };
-const ball = { x: 0, y: BALL_R, z: 0, vx: 0, vz: 0, hook: 0, state: "held", q: new THREE.Quaternion(), landed: false };
+try { G.best = +localStorage.getItem("strikefear.best") || 0; } catch (e) {}
+const ball = { x: 0, y: BALL_R, z: 0, vx: 0, vz: 0, hook: 0, state: "held", q: new THREE.Quaternion(), landed: false, trailZ: 0 };
 let throwParams = null;
 const keys = {};
+const humans = () => slots.filter(Boolean);
 
 // ------------------------------------------------------------ scoring
 const mk = (n) => (n === 0 ? "-" : String(n));
@@ -257,10 +295,8 @@ function frames(rolls) {
   }
   return out;
 }
-
 function drawScore() {
   const fs = frames(G.rolls);
-  const tb = $("score").querySelector("tbody");
   let m = "<tr class='marks'>", t = "<tr class='tot'>";
   fs.forEach((f, idx) => {
     const cur = idx === G.frame && G.mode !== "over" ? " cur" : "";
@@ -268,28 +304,39 @@ function drawScore() {
     m += `<td class="${cur}${cls}">${f.marks.join(" ")}</td>`;
     t += `<td class="${cur}${cls}">${f.total ?? ""}</td>`;
   });
-  tb.innerHTML = m + "</tr>" + t + "</tr>";
+  $("score").querySelector("tbody").innerHTML = m + "</tr>" + t + "</tr>";
+  $("victims").textContent = `✝ ${G.victims}`;
   return fs;
 }
 
 let msgTimer = 0;
-function say(text, sec = 1.6) {
-  const el = $("msg");
-  el.textContent = text;
-  el.classList.add("show");
+function say(text, sub = "", sec = 1.8) {
+  $("msg").textContent = text;
+  $("sub").textContent = sub;
+  $("msg").classList.add("show"); $("sub").classList.add("show");
   msgTimer = sec;
+}
+function obit(text) {
+  const el = document.createElement("div");
+  el.className = "obit"; el.textContent = text;
+  const box = $("obits");
+  box.prepend(el);
+  while (box.children.length > 5) box.lastChild.remove();
+  setTimeout(() => el.classList.add("fade"), 7000);
+  setTimeout(() => el.remove(), 9000);
 }
 
 // ------------------------------------------------------------ throw
 function startThrow(speed, angle, hook) {
   if (G.mode !== "aim") return;
-  throwParams = { speed: clamp(speed, 9, 26), angle: clamp(angle, -0.06, 0.06), hook: clamp(hook, -2.4, 2.4) };
+  throwParams = { speed: clamp(speed, 8, 28), angle: clamp(angle, -0.07, 0.07), hook: clamp(hook, -3, 3) };
   G.mode = "windup"; G.t = 0;
-  G.standingBefore = humans.filter((h) => h.state === "stand").length;
-  for (const h of humans) { h.screamed = false; h.whimpered = 0; h.voice = null; }
-  G.impact = false;
-  $("hint").style.opacity = 0;
-  hideGuide();
+  G.standingBefore = humans().filter((h) => h.state === "stand").length;
+  for (const h of humans()) { h.panicDone = false; h.lastDone = false; h.voice = null; }
+  G.impact = false; G.impactT = undefined;
+  sfx.musicBox(false); sfx.whispers = false;
+  $("hud").classList.add("rolling");
+  guide.visible = false;
 }
 
 function release() {
@@ -299,67 +346,141 @@ function release() {
   ball.vx = Math.sin(p.angle) * p.speed;
   ball.vz = -Math.cos(p.angle) * p.speed;
   ball.hook = p.hook;
-  ball.landed = false;
+  ball.landed = false; ball.trailZ = ball.z;
   G.mode = "roll"; G.t = 0;
 }
 
-// ------------------------------------------------------------ physics
-const MB = 7, MH = 1.4, E = 0.35;
+// ------------------------------------------------------------ gore
+const BONES = {
+  Head: ["SKULL", "JAW", "NECK"], Torso: ["RIBS", "SPINE", "PELVIS", "COLLARBONE", "STERNUM"],
+  ArmL: ["HUMERUS", "ELBOW", "WRIST"], ArmR: ["HUMERUS", "ELBOW", "WRIST"], LegL: ["FEMUR", "TIBIA", "KNEECAP"], LegR: ["FEMUR", "TIBIA", "KNEECAP"],
+};
+const wp = new THREE.Vector3();
 
-function knock(h, vx, vz, tipVel) {
-  const sp = Math.hypot(vx, vz);
-  const cap = 9;
+function injure(h, sev, nx, nz) {
+  const nBreaks = sev > 4.5 ? Math.min(4, 1 + Math.floor((sev - 4.5) / 2.2)) : 0;
+  for (let i = 0; i < nBreaks; i++) {
+    const partName = pick(["Head", "Torso", "Torso", "ArmL", "ArmR", "LegL", "LegR"]);
+    if (h.cut.has(partName)) continue;
+    const bone = pick(BONES[partName]);
+    h.injuries.push(bone);
+    const part = h.parts[partName];
+    part.getWorldPosition(wp);
+    wp.y += 0.2;
+    setTimeout(() => {
+      sfx.crack(clamp(sev / 9, 0.4, 1), h.x / 3);
+      fx.float(wp, `CRACK! ${bone}`, "crack");
+    }, i * 90);
+    fx.bonesBurst(wp, 3 + Math.floor(sev / 3), 2 + sev * 0.3);
+    fx.bloodBurst(wp, 5 + Math.floor(sev), 2 + sev * 0.35, new THREE.Vector3(nx, 0.3, nz));
+    h.broken.push({ n: partName, x: rand(-2.4, 2.4), z: rand(-1.6, 1.6) });
+  }
+  // the worst hits take a limb off
+  const severChance = sev > 7.5 ? 0.3 + (sev - 7.5) * 0.09 : 0;
+  if (Math.random() < severChance) {
+    const pool = ["ArmL", "ArmR", "LegL", "LegR", "ArmL", "ArmR", "Head"].filter((n) => !h.cut.has(n));
+    const n = pick(pool);
+    if (n) {
+      const part = h.parts[n];
+      const parent = part.parent, at = part.position.clone();
+      const stump = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), new THREE.MeshStandardMaterial({ color: 0x6a0008, roughness: 0.2 }));
+      stump.position.copy(at);
+      parent.add(stump);
+      fx.detach(part, new THREE.Vector3(nx * sev * 0.6 + rand(-1, 1), rand(2.5, 5), nz * sev * 0.6 + rand(-1, 1)));
+      h.parts[n] = new THREE.Object3D(); // the pose code keeps writing to a stand-in
+      h.cut.add(n);
+      h.injuries.push(n === "Head" ? "HEAD (gone)" : n.startsWith("Arm") ? "ARM (gone)" : "LEG (gone)");
+      sfx.splat(1, h.x / 3);
+      if (n === "Head") { if (h.voice) h.voice.cut(); h.voice = null; sfx.gurgle(h.pitch, h.pan); }
+      part.getWorldPosition(wp);
+      fx.float(wp, n === "Head" ? "DECAPITATED" : "DISMEMBERED", "crack big");
+      fx.flash = Math.max(fx.flash, 0.5);
+    }
+  }
+  fx.shake = Math.min(1.2, fx.shake + sev * 0.06);
+  fx.aberr = Math.min(1, fx.aberr + sev * 0.08);
+  fx.flash = Math.max(fx.flash, Math.min(0.32, sev * 0.03));
+  // ball gets bloodier
+  const gb = gameBall[G.ballDef.id];
+  gb.userData.blood = Math.min(1, gb.userData.blood + 0.03 * sev / 4);
+  tintBall(gb);
+  if (G.ballDef.id === "lava") burn(h);
+}
+
+function burn(h) {
+  if (h.charred) return;
+  h.charred = true;
+  for (const m of h.own) m.color.multiplyScalar(0.18);
+  fx.scorchMark(h.x, h.z, rand(0.5, 0.8));
+  sfx.sizzle(h.pan);
+}
+
+function tintBall(g) {
+  const b = g.userData.blood;
+  const red = new THREE.Color(0.55, 0.06, 0.06);
+  g.traverse((o) => { if (o.isMesh && o.userData.baseColor) o.material.color.copy(o.userData.baseColor).lerp(red, b * 0.8); });
+}
+
+// ------------------------------------------------------------ physics
+const MH = 1.4, E = 0.35;
+
+function knock(h, vx, vz, tipVel, cause = "hit") {
+  const sp = Math.hypot(vx, vz), cap = 9;
   if (sp > cap) { vx *= cap / sp; vz *= cap / sp; }
   h.vx = vx; h.vz = vz;
   const s = Math.hypot(vx, vz) || 1;
   h.dx = vx / s; h.dz = vz / s;
+  if (h.state === "stand") { G.victims++; h.downCause = cause; }
   h.state = "fall";
   h.tipVel = tipVel;
   h.fear = 1;
   sfx.thud(clamp(s / 8, 0.25, 0.9), h.x / 3);
-  if (!h.voice) {
-    h.voice = sfx.scream({ pitch: h.pitch * 1.15, pan: h.x / 3, vowel: "e", dur: 1.0, vol: 0.45 });
-    h.screamed = true;
+  if (cause !== "faint") {
+    if (h.voice && Math.random() < 0.5) h.voice.cut();
+    h.voice = sfx.yelp(h.pitch, h.pan);
   }
 }
 
 function step(dt) {
-  // ball
+  const def = G.ballDef;
   if (ball.state === "roll" || ball.state === "gutter") {
     if (ball.y > BALL_R && ball.state === "roll") {
       ball.y = Math.max(BALL_R, ball.y - 3.5 * dt);
-      if (ball.y === BALL_R && !ball.landed) { ball.landed = true; sfx.thud(0.9, 0); }
+      if (ball.y === BALL_R && !ball.landed) { ball.landed = true; sfx.thud(0.9, 0); fx.shake += 0.15; }
     }
-    if (ball.state === "roll" && ball.z < OIL_END && ball.z > LANE_END) {
-      const bite = smooth(OIL_END, OIL_END - 12, ball.z);
-      ball.vx += ball.hook * bite * dt;
-    }
+    if (ball.state === "roll" && ball.z < OIL_END && ball.z > LANE_END) ball.vx += ball.hook * smooth(OIL_END, OIL_END - 12, ball.z) * dt;
+    if (def.id === "pumpkin" && ball.state === "roll") ball.vx += Math.sin(G.clock * 7) * 0.5 * dt;
     ball.vz *= Math.exp(-0.012 * dt);
     ball.x += ball.vx * dt;
     ball.z += ball.vz * dt;
     const sp = Math.hypot(ball.vx, ball.vz);
-    if (sp > 0.01) {
-      const ax = new THREE.Vector3(ball.vz / sp, 0, -ball.vx / sp);
-      const dq = new THREE.Quaternion().setFromAxisAngle(ax, (sp * dt) / BALL_R);
+    if (sp > 0.01 && def.id !== "eye") {
+      const dq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(ball.vz / sp, 0, -ball.vx / sp), (sp * dt) / BALL_R);
       ball.q.premultiply(dq);
     }
     if (ball.state === "roll" && Math.abs(ball.x) > LANE_HALF - 0.05 && ball.z > LANE_END) {
       ball.state = "gutter";
-      ball.x = Math.sign(ball.x) * GUTTER_X;
       ball.vx = 0;
+      sfx.groan(); G.crowd = { type: "groan", t: 0 };
     }
-    if (ball.state === "gutter") ball.y = lerp(ball.y, 0.12, 1 - Math.exp(-dt * 12));
+    if (ball.state === "gutter" && ball.z > LANE_END) {
+      ball.x = lerp(ball.x, Math.sign(ball.x) * GUTTER_X, 1 - Math.exp(-dt * 14));
+      ball.y = lerp(ball.y, -0.05, 1 - Math.exp(-dt * 12));
+    }
     if (ball.z < LANE_END) {
-      ball.y -= 6 * dt;
+      ball.y = Math.max(-1.0, ball.y - 6 * dt);
       if (ball.z < LANE_END - 3.2) { ball.z = LANE_END - 3.2; ball.vz = 0; ball.vx = 0; }
-      if (ball.y < -1.2) { ball.state = "pit"; }
+      if (ball.y <= -0.99) ball.state = "pit";
     }
     if (ball.state === "roll") collideBall();
   }
 
-  // humans
-  for (const h of humans) {
+  for (const h of humans()) {
     if (h.state !== "fall") continue;
+    if (def.id === "void" && ball.state === "roll") { // the black hole drags bodies back into its path
+      const dx = ball.x - h.x, dz = ball.z - h.z, d = Math.hypot(dx, dz);
+      if (d < 3.2 && d > 0.3) { h.vx += (dx / d) * 7 * dt; h.vz += (dz / d) * 7 * dt; }
+    }
     h.x += h.vx * dt; h.z += h.vz * dt;
     const lying = h.tip >= Math.PI / 2 - 0.001;
     const fr = Math.exp(-(lying ? 3.5 : 0.9) * dt);
@@ -369,40 +490,38 @@ function step(dt) {
       h.tip = Math.min(Math.PI / 2, h.tip + h.tipVel * dt);
       if (h.tip >= Math.PI / 2 - 0.001 && !h.landed) {
         h.landed = true;
-        sfx.thud(0.7, h.x / 3);
-        if (h.voice && Math.random() < 0.5) { h.voice.cut(); }
+        sfx.thud(0.7, h.pan);
+        const hx = h.x + h.dx * 0.9, hz = h.z + h.dz * 0.9;
+        if (h.injuries.length || Math.random() < 0.5) fx.splat(hx, hz, rand(0.5, 0.9) + h.injuries.length * 0.12, 1);
+        if (Math.random() < 0.35 && h.downCause !== "faint") { sfx.crack(0.5, h.pan); h.injuries.push(pick(["NOSE", "TAILBONE", "WRIST", "TEETH"])); }
       }
     }
-    // off the deck
-    if (Math.abs(h.x) > LANE_HALF + 0.15 && h.z > LANE_END) {
-      h.x = Math.sign(h.x) * GUTTER_X; h.vx = 0; h.drop = Math.min(0.35, h.drop + dt * 3);
-    }
-    if (h.z < LANE_END) { h.drop = Math.min(2.5, h.drop + dt * 6); if (h.z < LANE_END - 3) { h.z = LANE_END - 3; h.vz = 0; } }
+    if (Math.abs(h.x) > LANE_HALF + 0.15 && h.z > LANE_END) { h.x = lerp(h.x, Math.sign(h.x) * GUTTER_X, 0.2); h.vx = 0; h.drop = Math.min(0.42, h.drop + dt * 3); }
+    if (h.z < LANE_END) { h.drop = Math.min(1.35, h.drop + dt * 6); if (h.z < LANE_END - 3) { h.z = LANE_END - 3; h.vz = 0; } }
+    if (h.charred && Math.random() < dt * 4) fx.smokePuff(new THREE.Vector3(h.x + h.dx * 0.8, 0.3 - h.drop, h.z + h.dz * 0.8));
 
-    // falling body sweeping into standing neighbours
-    const len = HUMAN_H * Math.sin(h.tip);
+    const len = HUMAN_H * h.id.look.height * Math.sin(h.tip);
     const moving = Math.hypot(h.vx, h.vz) > 0.4 || !lying;
     if (!moving || h.drop > 0.3) continue;
-    for (const o of humans) {
+    for (const o of humans()) {
       if (o === h || o.state !== "stand" || o.lift > 0.2) continue;
-      // closest point on the body segment
-      const ex = h.dx * len, ez = h.dz * len;
-      const L2 = ex * ex + ez * ez;
-      let t = L2 > 1e-6 ? ((o.x - h.x) * ex + (o.z - h.z) * ez) / L2 : 0;
-      t = clamp(t, 0, 1);
+      const ex = h.dx * len, ez = h.dz * len, L2 = ex * ex + ez * ez;
+      const t = L2 > 1e-6 ? clamp(((o.x - h.x) * ex + (o.z - h.z) * ez) / L2, 0, 1) : 0;
       const cx = h.x + ex * t, cz = h.z + ez * t;
       const d = Math.hypot(o.x - cx, o.z - cz);
       if (d < HUMAN_R + 0.2) {
         const nx = (o.x - cx) / (d || 1), nz = (o.z - cz) / (d || 1);
         const push = 1.6 + Math.hypot(h.vx, h.vz) * 0.5 + h.tipVel * 0.4;
         knock(o, h.dx * push * 0.7 + nx * push * 0.6 + rand(-0.3, 0.3), h.dz * push * 0.7 + nz * push * 0.6, 1.2 + rand(0, 1.2));
+        if (push > 4) injure(o, push * 0.8, nx, nz);
       }
     }
   }
 }
 
 function collideBall() {
-  for (const h of humans) {
+  const MB = G.ballDef.mass;
+  for (const h of humans()) {
     if (h.drop > 0.3 || h.lift > 0.2) continue;
     if (h.state === "stand") {
       const dx = h.x - ball.x, dz = h.z - ball.z, d = Math.hypot(dx, dz);
@@ -416,10 +535,10 @@ function collideBall() {
         h.x = ball.x + nx * (BALL_R + HUMAN_R);
         h.z = ball.z + nz * (BALL_R + HUMAN_R);
         knock(h, nx * hv + ball.vx * 0.12, nz * hv + ball.vz * 0.12, 2.5 + hv * 0.15);
-        if (!G.impact) { G.impact = true; sfx.crash(1); }
+        injure(h, hv * 0.55 * (MB / 6), nx, nz);
+        if (!G.impact) { G.impact = true; sfx.crash(1); fx.shake += 0.4; }
       }
     } else if (h.state === "fall") {
-      // shove bodies already going down
       const c = HUMAN_H * 0.5 * Math.sin(h.tip);
       const cx = h.x + h.dx * c, cz = h.z + h.dz * c;
       const dx = cx - ball.x, dz = cz - ball.z, d = Math.hypot(dx, dz);
@@ -428,43 +547,53 @@ function collideBall() {
         const rel = (ball.vx - h.vx) * nx + (ball.vz - h.vz) * nz;
         if (rel <= 0) continue;
         h.vx += nx * rel * 0.9; h.vz += nz * rel * 0.9;
-        ball.vx -= nx * rel * 0.12; ball.vz -= nz * rel * 0.12;
+        ball.vx -= nx * rel * 0.12 * 6 / MB; ball.vz -= nz * rel * 0.12 * 6 / MB;
+        if (rel > 6) { injure(h, rel * 0.5, nx, nz); sfx.splat(0.6, h.pan); }
       }
     }
   }
 }
 
-// predicted lateral position of the ball when it reaches z
 function predictX(z) {
   if (ball.vz >= -0.3 || ball.z <= z) return null;
   const t = (ball.z - z) / -ball.vz;
   let x = ball.x + ball.vx * t;
   if (ball.state === "roll") {
     const zStart = Math.min(ball.z, OIL_END);
-    if (z < zStart) {
-      const tb = (zStart - z) / -ball.vz;
-      x += 0.5 * ball.hook * 0.75 * tb * tb;
-    }
+    if (z < zStart) { const tb = (zStart - z) / -ball.vz; x += 0.5 * ball.hook * 0.75 * tb * tb; }
   }
   return { x, t };
 }
 
-// ------------------------------------------------------------ human animation
+// ------------------------------------------------------------ human behaviour
+let bubbleCount = 0;
+function bubble(h, text) {
+  if (bubbleCount >= 3) return;
+  bubbleCount++;
+  setTimeout(() => bubbleCount--, 1900);
+  h.parts.Head.getWorldPosition(wp);
+  wp.y += 0.45;
+  fx.float(wp, text, "bubble");
+}
+
 function animateHumans(dt, T) {
   let fearMax = 0;
-  for (const h of humans) {
-    const P = h.parts;
-    // threat assessment
-    let target = 0.1;
-    if (G.mode === "windup") target = 0.35;
-    if (h.state === "stand" && h.lift < 0.2 && (ball.state === "roll" || ball.state === "gutter")) {
+  const live = ball.state === "roll" || ball.state === "gutter";
+  for (const h of humans()) {
+    const pers = h.id.pers;
+    h.pan = clamp(h.x / 3, -1, 1);
+    let target = 0.12 + Math.min(0.3, h.survived * 0.12);
+    if (G.mode === "windup") target = 0.4;
+    h.tta = 99;
+    if (h.state === "stand" && h.lift < 0.2 && live) {
       const pr = predictX(h.z);
       if (pr) {
-        h.predX = pr.x;
+        h.predX = pr.x; h.tta = pr.t;
         const miss = Math.abs(pr.x - h.x);
         let threat = clamp(1 - (miss - 0.7) / 2.6, 0, 1) * clamp(1 - (pr.t - 0.35) / 3.0, 0, 1);
         if (ball.state === "gutter") threat *= 0.35;
-        target = Math.max(target, threat, 0.25);
+        h.threat = threat;
+        target = Math.max(target, threat, 0.3);
       }
     }
     if (h.lift > 0.3) target = 0.6;
@@ -474,64 +603,76 @@ function animateHumans(dt, T) {
     if (h.state === "stand") fearMax = Math.max(fearMax, f);
 
     // voices
-    if (h.state === "stand" && !h.screamed && f > 0.62) {
-      h.screamed = true;
-      h.voice = sfx.scream({ pitch: h.pitch, pan: h.x / 3, vowel: h.vowel, dur: rand(1.7, 2.6), delay: rand(0, 0.18), vol: 0.5 });
-    } else if (h.state === "stand" && f > 0.28 && f < 0.62 && G.t > h.whimpered && sfx.voices < 3 && Math.random() < dt * 0.9) {
-      h.whimpered = G.t + rand(1.2, 2.5);
-      sfx.whimper({ pitch: h.pitch, pan: h.x / 3 });
-    }
-
-    const panic = smooth(0.55, 0.9, f);
-    const cower = smooth(0.25, 0.55, f) * (1 - panic);
-    const s = h.seed;
-    const amp = 0.002 + 0.03 * f;
-    h.root.position.x = Math.sin(T * 47 + s) * amp;
-    h.root.position.z = Math.cos(T * 53 + s) * amp * 0.6;
-
     if (h.state === "stand") {
-      const away = Math.sign(h.x - h.predX) || (h.i % 2 ? 1 : -1);
-      P.Torso.rotation.z = -away * 0.22 * panic;
-      P.Torso.rotation.x = -0.22 * panic - 0.12 * cower;
-      const look = clamp(Math.atan2(ball.x - h.x, ball.z - h.z), -0.9, 0.9);
-      P.Head.rotation.y = look * 0.5 + Math.sin(T * 19 + s) * 0.18 * panic;
-      P.Head.rotation.x = -0.15 * cower + 0.1 * panic;
-      const flail = Math.sin(T * 17 + s) * 0.35 * panic;
-      P.ArmL.rotation.z = 0.08 + 0.3 * cower + 2.55 * panic + flail;
-      P.ArmR.rotation.z = -(0.08 + 0.3 * cower + 2.55 * panic - flail);
-      P.ArmL.rotation.x = -1.9 * cower - 0.35 * panic;
-      P.ArmR.rotation.x = -1.9 * cower - 0.35 * panic;
-      // they try to run but their feet are fixed to the deck
-      const run = Math.sin(T * 15 + s) * 0.55 * panic;
-      const dangle = h.lift > 0.2 ? Math.sin(T * 9 + s) * 0.5 : 0;
-      P.LegL.rotation.x = run + dangle;
-      P.LegR.rotation.x = -run - dangle;
-      P.LegL.rotation.z = 0.05 * f * Math.sin(T * 30 + s);
-      P.LegR.rotation.z = -P.LegL.rotation.z;
-    } else {
-      P.ArmL.rotation.z = 2.2 + Math.sin(T * 21 + s) * 0.7;
-      P.ArmR.rotation.z = -2.2 - Math.sin(T * 23 + s) * 0.7;
-      P.ArmL.rotation.x = Math.sin(T * 13 + s) * 0.6;
-      P.ArmR.rotation.x = Math.cos(T * 11 + s) * 0.6;
-      P.LegL.rotation.x = Math.sin(T * 12 + s) * 0.4;
-      P.LegR.rotation.x = -Math.sin(T * 12 + s) * 0.4;
-      P.Head.rotation.y = Math.sin(T * 8 + s) * 0.3;
-      if (h.landed) { // twitch, then go still
-        const k = Math.max(0, 1 - (h.tip >= 1.56 ? (h.still = (h.still || 0) + dt) : 0) / 1.2);
-        for (const n of ["ArmL", "ArmR", "LegL", "LegR"]) P[n].rotation.x *= k;
+      if (!h.panicDone && f > 0.62) {
+        h.panicDone = true;
+        h.voice = pers.panic(sfx, h);
+        bubble(h, pick(pers.lines));
+      } else if (f > 0.28 && f < 0.62 && G.clock > h.nervousT && sfx.voices < 4 && Math.random() < dt * 0.8) {
+        h.nervousT = G.clock + rand(1.8, 3.5);
+        pers.nervous(sfx, h);
+      }
+      if (pers.last && !h.lastDone && h.tta < 0.75 && (h.threat || 0) > 0.45) {
+        h.lastDone = true;
+        if (h.voice) h.voice.cut();
+        h.voice = pers.last(sfx, h);
+      }
+      if (pers.faints && !h.fainted && f > 0.85 && h.tta < 1.1 && (h.threat || 0) > 0.5) {
+        h.fainted = true;
+        knock(h, rand(-0.4, 0.4), -0.9, 0.9, "faint");
+        h.injuries.push("fainted");
+        h.parts.Head.getWorldPosition(wp);
+        fx.float(wp, "*faints*", "bubble");
       }
     }
-    const scream = f > 0.55 || h.state !== "stand";
-    P.FaceScream.visible = scream;
-    P.FaceCalm.visible = !scream;
-    P.Eyes.scale.setScalar(1 + 0.45 * f);
+
+    if (h.state === "stand") {
+      poseHuman(h, f, T, { bx: ball.state === "held" ? G.bx : ball.x, bz: ball.state === "held" ? PIN_Z : ball.z, x: h.x, z: h.z });
+      if (h.lift > 0.2) { // dangling from the rope
+        const P = h.parts, k = Math.sin(T * 9 + h.seed);
+        P.LegL.rotation.x = k * 0.5; P.LegR.rotation.x = -k * 0.5;
+        P.ArmL.rotation.z = 2.8; P.ArmR.rotation.z = -2.8; P.ArmL.rotation.x = P.ArmR.rotation.x = 0;
+      }
+    } else {
+      const P = h.parts, s = h.seed;
+      P.ArmL.rotation.set(Math.sin(T * 13 + s) * 0.6, 0, 2.2 + Math.sin(T * 21 + s) * 0.7);
+      P.ArmR.rotation.set(Math.cos(T * 11 + s) * 0.6, 0, -2.2 - Math.sin(T * 23 + s) * 0.7);
+      P.LegL.rotation.set(Math.sin(T * 12 + s) * 0.4, 0, 0);
+      P.LegR.rotation.set(-Math.sin(T * 12 + s) * 0.4, 0, 0);
+      P.Head.rotation.set(0, Math.sin(T * 8 + s) * 0.3, 0);
+      P.Torso.rotation.set(0, 0, 0);
+      h.root.position.set(0, 0, 0);
+      if (h.landed) {
+        h.still += dt;
+        const k = Math.max(0, 1 - h.still / 1.2);
+        const twitch = h.still > 1.5 && Math.random() < dt * 0.6 ? rand(-0.4, 0.4) : 0; // the occasional twitch
+        for (const n of ["ArmL", "ArmR", "LegL", "LegR"]) { P[n].rotation.x = P[n].rotation.x * k + twitch; }
+        if (h.downCause === "faint") { P.ArmL.rotation.z = 1.4; P.ArmR.rotation.z = -1.4; }
+      }
+      for (const b of h.broken) { // bones bent the wrong way
+        const p = P[b.n];
+        if (b.n === "Head") p.rotation.set(b.x * 0.3, Math.PI * 0.75 * Math.sign(b.z || 1), b.z * 0.3);
+        else if (b.n === "Torso") p.rotation.set(b.x * 0.25, 0, b.z * 0.4);
+        else p.rotation.set(b.x, 0, b.z);
+      }
+    }
+    const face = faceFor(h, f);
+    for (const n of FACES) h.faces[n].visible = n === face;
+    h.parts.Eyes.scale.setScalar(1 + 0.45 * f);
     placeHuman(h);
   }
   return fearMax;
 }
 
 // ------------------------------------------------------------ settle / sweep / rules
-function standingCount() { return humans.filter((h) => h.state === "stand").length; }
+function standingCount() { return humans().filter((h) => h.state === "stand").length; }
+
+const QUIPS = {
+  strike: ["Ten souls. One ball.", "They felt that.", "Clean sweep.", "The lane is fed.", "Nobody walks home tonight."],
+  spare: ["Mopped up.", "No witnesses.", "Tidy.", "Finish what you started."],
+  gutter: ["The gutter wants you too.", "They're laughing at you.", "Even the pins are embarrassed.", "Mercy? From YOU?"],
+  miss: ["They'll remember this.", "Lucky. For now.", "Was that on purpose?"],
+};
 
 function evaluate() {
   const standing = standingCount();
@@ -539,12 +680,9 @@ function evaluate() {
   G.rolls.push(k);
   const wasFresh = G.freshRack;
   let action = "sweep";
-
   if (G.frame < 9) {
-    if (G.ball === 0) {
-      if (k === 10) { action = "reset"; G.frame++; G.ball = 0; }
-      else { G.ball = 1; }
-    } else { action = "reset"; G.frame++; G.ball = 0; }
+    if (G.ball === 0) { if (k === 10) { action = "reset"; G.frame++; G.ball = 0; } else G.ball = 1; }
+    else { action = "reset"; G.frame++; G.ball = 0; }
   } else {
     const r = G.rolls.slice(-(G.ball + 1));
     if (G.ball === 0) { action = k === 10 ? "reset" : "sweep"; G.ball = 1; }
@@ -556,58 +694,92 @@ function evaluate() {
     } else action = "over";
   }
 
-  if (k === 10 && wasFresh) { say("STRIKE"); sfx.stinger(); }
-  else if (standing === 0 && !wasFresh) { say("SPARE"); sfx.stinger(); }
-  else if (k === 0) say(ball.state === "gutter" || ball.state === "pit" && Math.abs(ball.x) > LANE_HALF ? "GUTTER" : "MISS", 1.2);
-  else say(String(k), 1.1);
+  const downed = humans().filter((h) => h.state === "fall" && !h.obituary);
+  for (const h of downed) {
+    h.obituary = true;
+    const inj = h.injuries.filter((x) => x !== "fainted");
+    const how = h.downCause === "faint" && !inj.length ? "fainted. Counts." : inj.length ? [...new Set(inj)].slice(0, 4).join(", ") : "not a scratch. Yet.";
+    obit(`✝ ${h.id.name}, ${h.id.age}, ${h.id.job} — ${how}`);
+  }
+
+  if (k === 10 && wasFresh) { say("STRIKE", pick(QUIPS.strike)); sfx.stinger(); sfx.applause(3); G.crowd = { type: "cheer", t: 0 }; }
+  else if (standing === 0 && !wasFresh) { say("SPARE", pick(QUIPS.spare)); sfx.stinger(); sfx.applause(2); G.crowd = { type: "cheer", t: 0 }; }
+  else if (k === 0) say(ball.state === "gutter" || (ball.state === "pit" && Math.abs(ball.x) > LANE_HALF) ? "GUTTER" : "MISS", pick(ball.state === "gutter" ? QUIPS.gutter : QUIPS.miss), 1.6);
+  else {
+    const named = downed.find((h) => h.injuries.length);
+    say(String(k), named ? `${named.id.name} had a family.` : pick(["Some of them are still twitching.", "The rest are watching.", "Again."]), 1.5);
+  }
 
   drawScore();
   G.freshRack = action === "reset";
   G.pending = action;
-  G.mode = "sweep"; G.t = 0;
-  sfx.machine(action === "reset" ? 3.2 : 2.6);
+  G.mode = "sweep"; G.t = 0; G.didReset = false;
+  sfx.machine(action === "sweep" ? 2.6 : 3.4);
 }
 
 function updateSweep(dt) {
-  const t = G.t, reset = G.pending === "reset" || G.pending === "over";
+  const t = G.t, reset = G.pending !== "sweep";
   const bar = sweepBar, home = bar.userData.home;
-  const tail = reset ? 4.4 : 3.2;
-  // standing survivors get hauled up out of the way (not on a full reset)
-  for (const h of humans) {
-    if (h.state === "stand" && !reset) {
-      if (t < 0.8) h.lift = lerp(0, 2.6, smooth(0, 0.8, t));
-      else if (t > 2.4) h.lift = lerp(2.6, 0, smooth(2.4, 3.1, t));
-    }
+  const tail = reset ? 4.4 : 3.3;
+  // survivors are hauled up by the rope while the bar rakes the deck
+  for (const h of humans()) {
+    if (h.state !== "stand" || h.fresh) continue;
+    if (t < 0.8) h.lift = lerp(0, LIFT_UP, smooth(0, 0.8, t));
+    else if (t > 2.4) h.lift = lerp(LIFT_UP, 0, smooth(2.4, 3.2, t));
   }
-  // the bar drops, rakes everything left on the deck into the pit, and goes back up
   let by = home.y, bz = home.z;
   if (t < 0.8) by = lerp(home.y, 0.32, smooth(0, 0.8, t));
   else if (t < 1.8) { by = 0.32; bz = lerp(home.z, LANE_END - 0.6, smooth(0.8, 1.8, t)); }
   else if (t < 2.4) { by = lerp(0.32, home.y, smooth(1.8, 2.4, t)); bz = lerp(LANE_END - 0.6, home.z, smooth(1.8, 2.4, t)); }
   bar.position.set(home.x, by, bz);
   if (t > 0.8 && t < 1.8) {
-    for (const h of humans) {
-      if (h.lift > 0.5) continue;
-      if (h.state === "stand" && !reset) continue;
-      if (h.z < bz + 0.4 && h.z > bz - 2.5 && h.drop < 1) {
-        if (h.state === "stand") { h.state = "fall"; h.dx = 0; h.dz = -1; h.tipVel = 3; h.tip = Math.max(h.tip, 0.01); }
+    for (const h of humans()) {
+      if (h.state === "stand" || h.drop >= 1) continue;
+      if (h.z < bz + 0.4 && h.z > bz - 2.5) {
         h.z = Math.min(h.z, bz - 0.35);
-        if (Math.abs(h.x) > LANE_HALF) h.drop = Math.max(h.drop, 0.35);
+        if (h.z < LANE_END) { h.drop = Math.min(1.35, h.drop + dt * 6); }
       }
     }
-  }
-  if (reset && t > 2.4) {
-    if (!G.didReset) { G.didReset = true; resetRack(); }
-    for (const h of humans) {
-      const start = 2.4 + h.i * 0.07;
-      const u = smooth(start, start + 1.3, t);
-      h.lift = (7 + h.i * 0.25) * (1 - u) + Math.sin(u * Math.PI) * 0.2 * (1 - u);
+    for (const d of fx.debris) {
+      const p = d.o.position;
+      if (p.z < bz + 0.4 && p.z > bz - 2.5 && p.y > -0.6) { p.z = Math.min(p.z, bz - 0.3); d.rest = false; d.v.set(0, 0, -0.5); }
     }
   }
-  if (!reset && t > 1.8) for (const h of humans) if (h.state !== "stand") { h.state = "gone"; h.g.visible = false; }
+  if (t > 1.8) for (const h of humans()) if (h.state !== "stand") { h.state = "gone"; h.g.visible = false; }
+
+  if (reset && t > 2.4 && !G.didReset) {
+    G.didReset = true;
+    fx.clearDebris();
+    const fresh = [], survivors = [];
+    for (let i = 0; i < 10; i++) {
+      const old = slots[i];
+      if (old && old.state === "stand") {
+        old.survived++; old.id.survived = old.survived; survivors.push(old);
+        old.x = old.home[0]; old.z = old.home[1];
+        continue;
+      }
+      if (old) disposeHuman(old);
+      const h = createHuman(i, makeIdentity(slots.filter((o, j) => o && j !== i && o.state === "stand" || (o && o.fresh)).map((o) => o.id.pers.id)));
+      h.fresh = true;
+      h.lift = 7 + i * 0.25;
+      slots[i] = h;
+      fresh.push(h);
+    }
+    G.freshList = fresh;
+    if (fresh.length) setTimeout(() => {
+      for (const h of fresh.slice(0, 4)) { h.parts.Head.getWorldPosition(wp); wp.y += 0.4; fx.float(wp, `${h.id.name} · ${h.id.pers.title}`, "tag"); }
+    }, 900);
+    for (const s of survivors) { s.parts.Head.getWorldPosition(wp); fx.float(wp, `${s.id.name} survived ×${s.survived}`, "tag"); }
+  }
+  if (reset && G.didReset) {
+    for (const h of G.freshList) {
+      const start = 2.4 + h.slot * 0.08;
+      const u = smooth(start, start + 1.4, t);
+      h.lift = (7 + h.slot * 0.25) * (1 - u) + Math.sin(u * Math.PI) * 0.15 * (1 - u);
+    }
+  }
   if (t > tail) {
-    G.didReset = false;
-    for (const h of humans) if (h.state === "stand") h.lift = 0;
+    for (const h of humans()) { if (h.state === "stand") h.lift = 0; h.fresh = false; }
     if (G.pending === "over") return gameOver();
     toAim();
   }
@@ -617,108 +789,159 @@ function toAim() {
   G.mode = "aim"; G.t = 0;
   ball.state = "held"; ball.q.identity();
   G.slowTarget = 1;
-  $("hint").style.opacity = 1;
+  $("hud").classList.remove("rolling");
+  sfx.musicBox(true); sfx.whispers = true;
   drawScore();
 }
 
 function gameOver() {
   G.mode = "over";
-  const fs = frames(G.rolls);
-  const total = fs[9].total ?? 0;
+  sfx.musicBox(false);
+  const total = frames(G.rolls)[9].total ?? 0;
+  if (total > G.best) { G.best = total; try { localStorage.setItem("strikefear.best", total); } catch (e) {} }
   const verdict = total >= 200 ? "They will never sleep again." : total >= 120 ? "The lane remembers you." : total >= 60 ? "Some of them got away. In a sense." : "They laughed at you. Nervously.";
-  $("final").innerHTML = `Score <b>${total}</b><br/><small>${verdict}</small>`;
+  $("final").innerHTML = `Score <b>${total}</b> · Best ${G.best}<br/>Victims tonight: <b>${G.victims}</b><br/><small>${verdict}</small>`;
   $("over").classList.remove("hidden");
 }
 
 function newGame() {
-  G.frame = 0; G.ball = 0; G.rolls = []; G.freshRack = true;
-  resetRack();
-  for (const h of humans) h.lift = 0;
+  G.frame = 0; G.ball = 0; G.rolls = []; G.freshRack = true; G.victims = 0;
+  fx.clearAll();
+  resetPool();
+  for (let i = 0; i < 10; i++) { if (slots[i]) disposeHuman(slots[i]); slots[i] = createHuman(i, makeIdentity()); }
+  for (const id of Object.keys(gameBall)) { gameBall[id].userData.blood = 0; tintBall(gameBall[id]); }
+  $("obits").innerHTML = "";
   $("over").classList.add("hidden");
   toAim();
 }
 
+// ------------------------------------------------------------ ball select
+function setBall(def) {
+  G.ballDef = def;
+  for (const d of BALLS) { gameBall[d.id].visible = d.id === def.id; rackBall[d.id].visible = d.id !== def.id || G.mode === "select"; }
+  ballMesh = gameBall[def.id];
+  $("ballBtn").textContent = `◉ ${def.name}`;
+  const c = def.trail || def.glow || 0xff3018;
+  ballLight.color.setHex(c);
+  ballLight.intensity = def.glow ? 14 : def.trail ? 10 : 6;
+}
+function openSelect(after) {
+  G.afterSelect = after; G.mode = "select"; G.t = 0;
+  G.sel = BALLS.indexOf(G.ballDef);
+  for (const d of BALLS) { rackBall[d.id].visible = true; gameBall[d.id].visible = false; }
+  $("select").classList.remove("hidden");
+  $("hud").classList.add("hidden");
+  sfx.musicBox(true);
+  drawSelect();
+}
+function drawSelect() {
+  const d = BALLS[G.sel];
+  const bar = (v) => `<span class="bar"><i style="width:${Math.round(clamp(v, 0, 1) * 100)}%"></i></span>`;
+  $("selName").textContent = d.name;
+  $("selInfo").innerHTML = `<div>${d.lb} lb</div>
+    <div>Weight ${bar((d.mass - 4) / 5)}</div><div>Hook ${bar(d.hook / 1.6)}</div><div>Speed ${bar((d.speed - 0.85) / 0.3)}</div>
+    <p>${d.desc}</p>`;
+}
+function chooseBall() {
+  $("select").classList.add("hidden");
+  $("hud").classList.remove("hidden");
+  G.mode = "aim";
+  setBall(BALLS[G.sel]);
+  if (G.afterSelect === "new") newGame(); else toAim();
+}
+
 // ------------------------------------------------------------ input
-const guide = new THREE.Line(
-  new THREE.BufferGeometry().setFromPoints(Array.from({ length: 60 }, () => new THREE.Vector3())),
-  new THREE.LineDashedMaterial({ color: 0xff3020, dashSize: 0.6, gapSize: 0.5, transparent: true, opacity: 0.55 })
+const guide = new THREE.Points(
+  new THREE.BufferGeometry().setFromPoints(Array.from({ length: 34 }, () => new THREE.Vector3())),
+  new THREE.PointsMaterial({ color: 0xff3a1a, size: 0.22, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false })
 );
 guide.visible = false;
 scene.add(guide);
 
-function showGuide(speed, angle, hook) {
+function updateGuide() {
   const pos = guide.geometry.attributes.position;
-  let x = G.bx, z = PIN_Z - 1, vx = Math.sin(angle) * speed, vz = -Math.cos(angle) * speed;
-  const dt = 0.06;
-  for (let i = 0; i < pos.count; i++) {
-    pos.setXYZ(i, x, 0.03, z);
-    if (z > LANE_END && Math.abs(x) < LANE_HALF) {
+  const speed = 17 * G.ballDef.speed, hook = G.spin * 0.6 * G.ballDef.hook;
+  let x = G.bx, z = PIN_Z - 1, vx = Math.sin(G.aim) * speed, vz = -Math.cos(G.aim) * speed;
+  const dt = 0.01;
+  let i = 0, next = z - 0.2;
+  while (i < pos.count) {
+    if (z <= next) { pos.setXYZ(i++, x, 0.06, z); next -= 1.05; }
+    if (z > -36 && Math.abs(x) < LANE_HALF) {
       if (z < OIL_END) vx += hook * smooth(OIL_END, OIL_END - 12, z) * dt;
       x += vx * dt; z += vz * dt;
-    }
+    } else { pos.setXYZ(i++, x, -5, z); }
   }
   pos.needsUpdate = true;
-  guide.computeLineDistances();
   guide.visible = true;
 }
-function hideGuide() { guide.visible = false; }
 
-let drag = null;
-function gesture(points) {
-  const a = points[0], b = points[points.length - 1];
-  const dy = a.y - b.y, dx = b.x - a.x;
-  const dur = Math.max(0.06, (b.t - a.t) / 1000);
-  const vn = dy / dur / window.innerHeight;
-  const speed = 9 + vn * 5.5;
-  const angle = Math.atan2(dx, Math.max(dy, 1)) * 0.12;
-  // hook from the bend between the first 65% and the last 35% of the stroke
-  const k = Math.floor(points.length * 0.65);
-  const m = points[Math.min(k, points.length - 1)];
-  const a1 = Math.atan2(m.x - a.x, Math.max(a.y - m.y, 1));
-  const a2 = Math.atan2(b.x - m.x, Math.max(m.y - b.y, 1));
-  const hook = (a2 - a1) * 2.8;
-  return { dy, speed, angle, hook };
+function releasePower() {
+  if (!G.charging) return;
+  G.charging = false;
+  const p = G.power, d = G.ballDef;
+  let angle = G.aim;
+  pinRoot.getWorldPosition(wp); wp.y = 3.6; wp.x += HAND_OFFSET;
+  if (p > 0.72 && p < 0.88) fx.float(wp, "PERFECT", "tag");
+  else if (p >= 0.94) { angle += rand(-0.014, 0.014); fx.float(wp, "WILD", "crack"); }
+  else if (p < 0.3) fx.float(wp, "weak...", "tag");
+  const bonus = p > 0.72 && p < 0.88 ? 1.06 : 1;
+  startThrow((10 + 14 * p) * d.speed * bonus, angle, G.spin * 0.6 * d.hook);
+  $("powerFill").style.height = "0%";
 }
 
+let drag = null;
 canvas.addEventListener("pointerdown", (e) => {
   if (G.mode !== "aim") return;
   canvas.setPointerCapture(e.pointerId);
-  drag = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
+  drag = { x: e.clientX, aim: G.aim };
 });
 canvas.addEventListener("pointermove", (e) => {
   if (!drag) return;
-  drag.push({ x: e.clientX, y: e.clientY, t: performance.now() });
-  if (drag.length > 3) {
-    const g = gesture(drag);
-    if (g.dy > 20) showGuide(clamp(g.speed, 9, 26), clamp(g.angle, -0.06, 0.06), clamp(g.hook, -2.4, 2.4));
+  G.aim = clamp(drag.aim + (e.clientX - drag.x) * 0.00016, -0.06, 0.06);
+});
+const endDrag = () => { drag = null; };
+canvas.addEventListener("pointerup", endDrag);
+canvas.addEventListener("pointercancel", endDrag);
+
+window.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  if (k === " " && !keys[" "] && G.mode === "aim") { G.charging = true; G.chargeT = 0; }
+  keys[k] = true;
+  if (G.mode === "select") {
+    if (k === "arrowleft" || k === "a") { G.sel = (G.sel + BALLS.length - 1) % BALLS.length; drawSelect(); }
+    if (k === "arrowright" || k === "d") { G.sel = (G.sel + 1) % BALLS.length; drawSelect(); }
+    if (k === "enter" || k === " ") chooseBall();
+  } else if (G.mode === "aim") {
+    if (k === "z") setSpin(G.spin - 1);
+    if (k === "x" || k === "c") setSpin(G.spin + 1);
   }
 });
-canvas.addEventListener("pointerup", (e) => {
-  if (!drag) return;
-  drag.push({ x: e.clientX, y: e.clientY, t: performance.now() });
-  const g = gesture(drag);
-  drag = null;
-  if (g.dy < 50) { hideGuide(); return; }
-  startThrow(g.speed, g.angle, g.hook);
-});
-canvas.addEventListener("pointercancel", () => { drag = null; hideGuide(); });
+window.addEventListener("keyup", (e) => { const k = e.key.toLowerCase(); keys[k] = false; if (k === " ") releasePower(); });
 
-window.addEventListener("keydown", (e) => { keys[e.key.toLowerCase()] = true; });
-window.addEventListener("keyup", (e) => { keys[e.key.toLowerCase()] = false; });
-for (const [id, k] of [["left", "arrowleft"], ["right", "arrowright"]]) {
+function holdBtn(id, k) {
   const b = $(id);
-  b.addEventListener("pointerdown", (e) => { e.stopPropagation(); keys[k] = true; });
+  b.addEventListener("pointerdown", (e) => { e.preventDefault(); keys[k] = true; });
   for (const ev of ["pointerup", "pointerleave", "pointercancel"]) b.addEventListener(ev, () => { keys[k] = false; });
 }
+holdBtn("left", "arrowleft"); holdBtn("right", "arrowright");
+function setSpin(v) { G.spin = clamp(v, -4, 4); $("spinVal").textContent = G.spin > 0 ? `${G.spin}⟳` : G.spin < 0 ? `${-G.spin}⟲` : "0"; }
+$("spinL").addEventListener("click", () => setSpin(G.spin - 1));
+$("spinR").addEventListener("click", () => setSpin(G.spin + 1));
+const hold = $("hold");
+hold.addEventListener("pointerdown", (e) => { e.preventDefault(); if (G.mode === "aim") { G.charging = true; G.chargeT = 0; hold.setPointerCapture(e.pointerId); } });
+hold.addEventListener("pointerup", releasePower);
+hold.addEventListener("pointercancel", () => { G.charging = false; });
+$("ballBtn").addEventListener("click", () => { if (G.mode === "aim") openSelect("aim"); });
+$("selPrev").addEventListener("click", () => { G.sel = (G.sel + BALLS.length - 1) % BALLS.length; drawSelect(); });
+$("selNext").addEventListener("click", () => { G.sel = (G.sel + 1) % BALLS.length; drawSelect(); });
+$("selGo").addEventListener("click", chooseBall);
 $("mute").addEventListener("click", () => { sfx.setMuted(!sfx.muted); $("mute").textContent = sfx.muted ? "🔇" : "🔊"; });
-
 $("start").addEventListener("click", () => {
   sfx.init();
   $("title").classList.add("hidden");
-  $("hud").classList.remove("hidden");
-  newGame();
+  openSelect("new");
 });
-$("again").addEventListener("click", () => { sfx.init(); newGame(); });
+$("again").addEventListener("click", () => { sfx.init(); $("over").classList.add("hidden"); openSelect("new"); });
 
 // debug / test hooks
 window.__throw = (x, speed, angle = 0, hook = 0) => {
@@ -727,11 +950,15 @@ window.__throw = (x, speed, angle = 0, hook = 0) => {
   startThrow(speed, angle, hook);
   return true;
 };
+window.__ball = (id) => { const d = BALLS.find((b) => b.id === id); if (d) setBall(d); return !!d; };
+window.__start = (id = "marble") => { sfx.init(); $("title").classList.add("hidden"); G.mode = "select"; G.afterSelect = "new"; G.sel = BALLS.findIndex((b) => b.id === id); chooseBall(); };
 window.__state = () => ({
-  mode: G.mode, frame: G.frame, ball: G.ball, rolls: [...G.rolls],
-  standing: standingCount(), ballState: ball.state, ballZ: +ball.z.toFixed(2),
-  fearMax: +Math.max(...humans.filter((h) => h.state === "stand").map((h) => h.fear), 0).toFixed(2),
-  screaming: humans.filter((h) => h.screamed).length, voices: sfx.voices, level: +sfx.level().toFixed(4), impact: G.impact,
+  mode: G.mode, frame: G.frame, ball: G.ball, rolls: [...G.rolls], ballDef: G.ballDef.id,
+  standing: standingCount(), ballState: ball.state, ballY: +ball.y.toFixed(2), ballZ: +ball.z.toFixed(2),
+  fearMax: +Math.max(...humans().filter((h) => h.state === "stand").map((h) => h.fear), 0).toFixed(2),
+  voices: sfx.voices, level: +sfx.level().toFixed(4), impact: G.impact, victims: G.victims,
+  debris: fx.debris.length, decals: fx.decalList.length,
+  people: humans().map((h) => `${h.id.name}:${h.id.pers.id}:${h.state}`),
   total: frames(G.rolls).reduce((a, f) => (f.total ?? a), 0),
 });
 
@@ -749,6 +976,11 @@ function updateCamera(dt, T) {
     tmpP.set(px + Math.sin(a) * 6.5, 2.6 + Math.sin(T * 0.4) * 0.3, PIN_Z - Math.cos(a) * 6.5);
     tmpL.set(px, 2.3, PIN_Z);
     fov = portrait ? 55 : 38; k = 2;
+  } else if (G.mode === "select") {
+    const sx = -2.9 + G.sel * 1.16;
+    tmpP.set(sx * 0.7, 2.4, RACK_Z - (portrait ? 4.6 : 3.6));
+    tmpL.set(sx, 1.6, RACK_Z);
+    fov = portrait ? 55 : 40; k = 4;
   } else if (G.mode === "aim" || G.mode === "windup") {
     tmpP.set(G.bx - 0.2, 4.6, PIN_Z + 7.5);
     tmpL.set(G.bx * 0.5, 0, -24);
@@ -764,15 +996,17 @@ function updateCamera(dt, T) {
       tmpL.set(0, 0.6, HEAD_Z - 2.2);
       fov = portrait ? 62 : 42; k = 3;
     }
-  } else if (G.mode === "settle" || G.mode === "sweep" || G.mode === "over") {
-    tmpP.set(G.mode === "sweep" ? 0 : 2.6, G.mode === "sweep" ? 3.6 : 2.1, HEAD_Z + (G.mode === "sweep" ? 9 : 6.5));
-    tmpL.set(0, 1.0, HEAD_Z - 2.2);
-    fov = portrait ? 62 : 42; k = 2;
+  } else {
+    const sw = G.mode === "sweep";
+    tmpP.set(sw ? 0 : 2.6, sw ? 2.6 : 2.1, HEAD_Z + (sw ? 9 : 6.5));
+    tmpL.set(0, sw ? 1.6 : 1.0, HEAD_Z - 2.2);
+    fov = portrait ? 64 : 44; k = 2;
   }
   const a = 1 - Math.exp(-dt * k);
   camPos.lerp(tmpP, a); camLook.lerp(tmpL, a);
   camFov = lerp(camFov, fov, a);
   camera.position.copy(camPos);
+  if (fx.shake > 0) camera.position.add(new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)).multiplyScalar(fx.shake * 0.12));
   camera.lookAt(camLook);
   camera.fov = camFov; camera.updateProjectionMatrix();
 }
@@ -792,6 +1026,9 @@ function updateBowler(dt, T) {
   } else if (G.mode === "roll" && G.t < 0.6) {
     arm = lerp(1.0, 0, smooth(0, 0.6, G.t));
     lean = lerp(-0.18, 0, smooth(0, 0.6, G.t));
+  } else if (G.charging) {
+    arm = -G.power * 1.2; // winding back as power builds
+    lean = Math.sin(T * 30) * 0.01 * G.power;
   } else {
     arm = Math.sin(T * 1.3) * 0.04;
     lean = Math.sin(T * 0.9) * 0.02;
@@ -801,43 +1038,64 @@ function updateBowler(dt, T) {
   pinArmL.rotation.z = -0.1;
   pinRoot.rotation.x = lean;
   pinRoot.position.y = hop;
-  // creepy idle head tilt
   pinRoot.rotation.z = Math.sin(T * 0.7) * 0.03;
-
+  if (!ballMesh) return;
   if (ball.state === "held") {
     pinRoot.updateMatrixWorld(true);
-    const p = pinArmR.localToWorld(tmpP.set(0.71, -0.66, 0));
-    ballMesh.position.copy(p);
+    ballMesh.position.copy(pinArmR.localToWorld(tmpP.set(0.71, -0.66, 0)));
     ballMesh.quaternion.identity();
   } else {
     ballMesh.position.set(ball.x, ball.y, ball.z);
-    ballMesh.quaternion.copy(ball.q);
+    if (G.ballDef.id === "eye") { // it never rolls: it slides, staring
+      const yaw = Math.atan2(-ball.vx, -ball.vz);
+      ballMesh.quaternion.setFromEuler(new THREE.Euler(Math.sin(G.clock * 9) * 0.06, yaw, Math.sin(G.clock * 7) * 0.05));
+    } else ballMesh.quaternion.copy(ball.q);
   }
 }
 
-// ------------------------------------------------------------ lights
+// ------------------------------------------------------------ lights, crowd, ball fx
 let flick = 0;
-function updateLights(dt, T, fearMax) {
+function updateWorld(dt, T, fearMax) {
   if (flick <= 0 && Math.random() < dt * (0.15 + fearMax * 1.5)) flick = rand(0.15, 0.6);
   let k = 1;
-  if (flick > 0) {
-    flick -= dt;
-    k = Math.random() < 0.5 ? rand(0.05, 0.3) : 1;
-    sfx.buzz(k < 1);
-    if (flick <= 0) sfx.buzz(false);
-  }
+  if (flick > 0) { flick -= dt; k = Math.random() < 0.5 ? rand(0.05, 0.3) : 1; sfx.buzz(k < 1); if (flick <= 0) sfx.buzz(false); }
   rackSpot.intensity = 420 * k;
   for (const [i, l] of redLights.entries()) l.intensity = 26 * (0.7 + 0.3 * Math.sin(T * 1.7 + i * 2)) * (0.6 + 0.4 * k);
   ballLight.position.set(ballMesh.position.x, ballMesh.position.y + 1.2, ballMesh.position.z);
   faceLight.intensity = G.mode === "title" ? 40 : 0;
   if (pinRoot) faceLight.position.set(pinRoot.position.x, 3.2, PIN_Z - 2.5);
+
+  // select rack presentation
+  selSpot.intensity = G.mode === "select" ? 160 : 0;
+  BALLS.forEach((d, i) => {
+    const r = rackBall[d.id];
+    const on = G.mode === "select" && i === G.sel;
+    r.position.y = lerp(r.position.y, on ? RACK_Y + 0.55 + Math.sin(T * 2) * 0.05 : RACK_Y, 1 - Math.exp(-dt * 8));
+    if (on) { r.rotation.y += dt * 0.9; selSpot.target.position.copy(r.position); }
+  });
+
+  // ball trails, glow and blood smears
+  const def = G.ballDef;
+  if (ball.state === "roll" || ball.state === "gutter") {
+    if (def.trail) fx.embers(ballMesh.position, def.trail, 2);
+    if (def.id === "lava" && Math.random() < dt * 8) fx.smokePuff(ballMesh.position, 1);
+    const blood = gameBall[def.id].userData.blood;
+    if (blood > 0.12 && ball.state === "roll" && ball.trailZ - ball.z > 0.7) { ball.trailZ = ball.z; fx.splat(ball.x + rand(-0.08, 0.08), ball.z, 0.08 + blood * 0.1); }
+  }
+  if (def.glow) ballLight.intensity = 12 + Math.sin(T * 13) * 3 + Math.random() * 2;
+
+  // spectators watch the ball, cheer a strike, groan at a gutter
+  const mood = G.crowd;
+  if (mood) { mood.t += dt; if (mood.t > 3) G.crowd = null; }
   for (const s of spectators) {
     const dx = ballMesh.position.x - s.position.x, dz = ballMesh.position.z - s.position.z;
-    const want = Math.atan2(-dx, -dz);
-    let d = want - s.rotation.y;
+    let d = Math.atan2(-dx, -dz) - s.rotation.y;
     d = Math.atan2(Math.sin(d), Math.cos(d));
     s.rotation.y += d * (1 - Math.exp(-dt * 1.5));
-    s.rotation.z = Math.sin(T * 0.8 + s.userData.wob) * 0.03;
+    let y = s.userData.baseY, rz = Math.sin(T * 0.8 + s.userData.wob) * 0.03;
+    if (mood && mood.type === "cheer") y += Math.abs(Math.sin(T * 12 + s.userData.wob)) * 0.35 * (1 - mood.t / 3);
+    if (mood && mood.type === "groan") rz += Math.sin(T * 6 + s.userData.wob) * 0.12 * (1 - mood.t / 3);
+    s.position.y = y; s.rotation.z = rz;
   }
 }
 
@@ -847,54 +1105,67 @@ function frame(now) {
   requestAnimationFrame(frame);
   const real = Math.min(0.05, (now - last) / 1000);
   last = now;
-  T += real;
-  G.t += real;
+  T += real; G.t += real; G.clock += real;
 
-  // slow motion as the ball reaches them
   if (G.mode === "roll") {
     const close = ball.state === "roll" && ball.z < HEAD_Z + 9 && ball.z > HEAD_Z - 1 && !G.impact;
     G.slowTarget = close ? 0.3 : 1;
-    if (G.impact) G.slowTarget = G.t - (G.impactT ?? G.t) < 0.6 ? 0.35 : 1;
-    if (G.impact && G.impactT === undefined) G.impactT = G.t;
-  } else { G.slowTarget = 1; G.impactT = undefined; }
+    if (G.impact) { if (G.impactT === undefined) G.impactT = G.t; G.slowTarget = G.t - G.impactT < 0.7 ? 0.3 : 1; }
+  } else G.slowTarget = 1;
   G.timeScale = lerp(G.timeScale, G.slowTarget, 1 - Math.exp(-real * 6));
   const dt = real * G.timeScale;
 
   if (G.mode === "aim") {
     const dir = (keys["arrowright"] || keys["d"] ? 1 : 0) - (keys["arrowleft"] || keys["a"] ? 1 : 0);
     G.bx = clamp(G.bx + dir * real * 2.2, -BX_MAX, BX_MAX);
-    if (!drag && !guide.visible) {}
-    if ((keys[" "] || keys["enter"]) && !G.spaceHeld) { G.spaceHeld = true; startThrow(17, 0, 0); }
+    const ad = (keys["e"] ? 1 : 0) - (keys["q"] ? 1 : 0);
+    G.aim = clamp(G.aim + ad * real * 0.04, -0.06, 0.06);
+    if (G.charging) {
+      G.chargeT += real;
+      const u = (G.chargeT * 0.8) % 2;
+      G.power = u < 1 ? u : 2 - u;
+      $("powerFill").style.height = `${Math.round(G.power * 100)}%`;
+    }
+    updateGuide();
+    // idle chatter while you line up
+    if (Math.random() < real * 0.3 && sfx.voices < 3) {
+      const h = pick(humans().filter((x) => x.state === "stand"));
+      if (h) h.id.pers.nervous(sfx, h);
+    }
   }
-  if (!keys[" "] && !keys["enter"]) G.spaceHeld = false;
-
   if (G.mode === "windup" && G.t >= 0.62) release();
 
-  if (humans.length) {
+  if (slots.length && slots[0]) {
     const n = Math.max(1, Math.ceil(dt / (1 / 240)));
     for (let i = 0; i < n; i++) step(dt / n);
   }
 
   if (G.mode === "roll") {
-    sfx.roll(Math.hypot(ball.vx, ball.vz) * (ball.y > -0.5 ? 1 : 0), ball.state === "gutter");
+    sfx.roll(Math.hypot(ball.vx, ball.vz) * (ball.y > -0.5 ? 1 : 0), ball.state === "gutter", G.ballDef.id);
     const passed = ball.z < HEAD_Z - 4 || ball.state === "pit";
     const stopped = Math.hypot(ball.vx, ball.vz) < 0.3;
     if (passed || stopped) G.settleT += dt; else G.settleT = 0;
-    const calm = humans.every((h) => h.state !== "fall" || (h.tip > 1.5 && Math.hypot(h.vx, h.vz) < 0.4) || h.drop > 0.3);
-    if ((G.settleT > 1.4 && calm) || G.settleT > 3.5) { G.settleT = 0; sfx.roll(0); evaluate(); }
+    const calm = humans().every((h) => h.state !== "fall" || (h.tip > 1.5 && Math.hypot(h.vx, h.vz) < 0.4) || h.drop > 0.3);
+    if ((G.settleT > 1.6 && calm) || G.settleT > 3.8) { G.settleT = 0; sfx.roll(0, false, ""); evaluate(); }
   }
   if (G.mode === "sweep") updateSweep(real);
 
-  const fearMax = humans.length ? animateHumans(dt, T) : 0;
+  const fearMax = slots[0] ? animateHumans(dt, T) : 0;
   if (G.mode === "roll" && !G.impact) sfx.heartbeat(fearMax);
   else if (G.mode === "windup") sfx.heartbeat(0.3);
 
   updateBowler(real, T);
-  if (ballMesh) updateLights(real, T, fearMax);
+  if (ballMesh) updateWorld(real, T, fearMax);
+  fx.update(dt, ball);
   updateCamera(real, T);
 
-  if (msgTimer > 0) { msgTimer -= real; if (msgTimer <= 0) $("msg").classList.remove("show"); }
-  renderer.render(scene, camera);
+  if (msgTimer > 0) { msgTimer -= real; if (msgTimer <= 0) { $("msg").classList.remove("show"); $("sub").classList.remove("show"); } }
+
+  sick.uniforms.time.value = T;
+  sick.uniforms.flash.value = fx.flash;
+  sick.uniforms.aberr.value = 0.0015 + fx.aberr * 0.012 + (G.mode === "roll" ? fearMax * 0.002 : 0);
+  sick.uniforms.wobble.value = (G.mode === "roll" && !G.impact ? fearMax * 0.8 : 0) + fx.flash;
+  composer.render();
 }
 
 // ------------------------------------------------------------ boot
@@ -903,8 +1174,8 @@ requestAnimationFrame(frame);
 loadAll()
   .then(() => {
     G.mode = "title";
-    resetRack();
-    for (const h of humans) h.lift = 0;
+    for (let i = 0; i < 10; i++) slots[i] = createHuman(i, makeIdentity());
+    setBall(BALLS[0]);
     $("start").disabled = false;
     $("loading").textContent = "";
   })

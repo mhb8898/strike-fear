@@ -6,11 +6,15 @@ Ten of them stand at the end of a dark alley. Their feet are stuck to the deck. 
 **Play:** https://mhb8898.github.io/strike-fear/
 
 ## How to play
-- **Swipe up** (mouse or finger) to bowl. A faster swipe throws a faster ball.
-- **Bend the end of the swipe** to hook the ball.
-- **◀ ▶** or **A / D** to move along the approach. **Space** throws a straight ball.
-- Ten frames with standard scoring (strikes, spares, 10th frame bonus balls).
-- Play with sound on: every scream, whimper and heartbeat is synthesized live with WebAudio.
+- Pick a ball from the rack: Old Faithful, Brother Bones (skull), The Watcher (an eyeball that slides and stares), Black Hole (pulls bodies back in), Bloodmoon (lava, chars them) or Jack (pumpkin). Each has its own weight, hook and speed.
+- **Drag the lane** to aim (the glowing dots show the path), **◀ ▶** to move, **⟲ ⟳** to set the hook.
+- **Hold** the button (or Space) to charge power and release. Releasing in the green zone gives a PERFECT throw.
+- Keys: A/D move, Q/E aim, Z/X spin, hold Space to bowl.
+- Ten frames with standard scoring.
+
+## The people
+Every person is generated with a name, an age, a job, a look and one of twelve personalities: the Screamer, the Prayer (drops to their knees and chants), the Tough Guy (fists up, then shrieks at the last second), the Giggler, the Weeper, the Fainter (passes out before the ball even arrives, which still counts), the Dodger, the Diva (sings an aria), the Denier (whistles and looks away), the Monk (hums, then breaks), the Shiverer (teeth chattering) and the Big Baby.
+Hard hits break bones, bend limbs the wrong way and can take limbs off. Blood stays on the lane for the whole game. People who go down are replaced by new people in the next rack. Survivors are hauled up on ropes during the sweep and come back, more scared each time.
 
 ## How it is made
 - **Models:** built by script in Blender (`blender/build.py`), headless:

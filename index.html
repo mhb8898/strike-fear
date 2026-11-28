@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>Strike Fear</title>
   <meta name="description" content="A horror bowling game. You are the pin now. They are the pins." />
-  <link rel="stylesheet" href="src/style.css" />
+  <link rel="stylesheet" href="src/style.css?v=2" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -15,25 +15,53 @@
 </head>
 <body>
   <canvas id="c"></canvas>
+  <div id="labels"></div>
 
   <div id="hud" class="hidden">
     <table id="score"><tbody></tbody></table>
-    <div id="msg"></div>
-    <div id="hint">Swipe up to bowl · curve your swipe to hook</div>
-    <div id="move">
-      <button id="left" aria-label="Move left">◀</button>
-      <button id="right" aria-label="Move right">▶</button>
+    <div id="topLeft">
+      <button id="ballBtn">◉ Ball</button>
+      <div id="victims">✝ 0</div>
+      <div id="obits"></div>
     </div>
     <button id="mute" aria-label="Mute">🔊</button>
+    <div id="msg"></div>
+    <div id="sub"></div>
+    <div id="ctrl">
+      <div class="grp">
+        <span class="lbl">MOVE</span>
+        <div class="row"><button id="left" aria-label="Move left">◀</button><button id="right" aria-label="Move right">▶</button></div>
+      </div>
+      <div id="powerWrap">
+        <div id="power"><div id="sweet"></div><div id="powerFill"></div></div>
+        <button id="hold">HOLD<br/><small>to bowl</small></button>
+      </div>
+      <div class="grp">
+        <span class="lbl">SPIN <b id="spinVal">0</b></span>
+        <div class="row"><button id="spinL" aria-label="Hook left">⟲</button><button id="spinR" aria-label="Hook right">⟳</button></div>
+      </div>
+    </div>
+    <div id="hint">Drag the lane to aim · release in the green for PERFECT</div>
+  </div>
+
+  <div id="select" class="hidden">
+    <h2 id="selName"></h2>
+    <div id="selInfo"></div>
+    <div class="row">
+      <button id="selPrev" aria-label="Previous ball">◀</button>
+      <button id="selGo">CHOOSE</button>
+      <button id="selNext" aria-label="Next ball">▶</button>
+    </div>
   </div>
 
   <div id="title" class="screen">
     <h1>STRIKE<br/><span>FEAR</span></h1>
     <p class="tag">You are the pin now.<br/>They are the pins.</p>
     <button id="start">ROLL</button>
-    <p class="how">Swipe up (mouse or finger) to bowl. Faster swipe = faster ball.<br/>
-      Bend the end of your swipe to hook. ◀ ▶ or A / D to move.<br/>
-      <b>Turn your sound on.</b></p>
+    <p class="how">Drag to aim · ◀ ▶ to move · ⟲ ⟳ to hook<br/>
+      Hold to charge power, release in the green.<br/>
+      Keys: A/D move · Q/E aim · Z/X spin · hold Space<br/>
+      <b>Sound on. They all have something to say.</b></p>
     <p id="loading">Waking them up…</p>
   </div>
 
@@ -43,6 +71,6 @@
     <button id="again">AGAIN</button>
   </div>
 
-  <script type="module" src="src/main.js"></script>
+  <script type="module" src="src/main.js?v=2"></script>
 </body>
 </html>

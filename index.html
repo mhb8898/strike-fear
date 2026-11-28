@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Strike Fear</title>
+  <meta name="description" content="A horror bowling game. You are the pin now. They are the pins." />
+  <link rel="stylesheet" href="src/style.css" />
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="hud" class="hidden">
+    <table id="score"><tbody></tbody></table>
+    <div id="msg"></div>
+    <div id="hint">Swipe up to bowl · curve your swipe to hook</div>
+    <div id="move">
+      <button id="left" aria-label="Move left">◀</button>
+      <button id="right" aria-label="Move right">▶</button>
+    </div>
+    <button id="mute" aria-label="Mute">🔊</button>
+  </div>
+
+  <div id="title" class="screen">
+    <h1>STRIKE<br/><span>FEAR</span></h1>
+    <p class="tag">You are the pin now.<br/>They are the pins.</p>
+    <button id="start">ROLL</button>
+    <p class="how">Swipe up (mouse or finger) to bowl. Faster swipe = faster ball.<br/>
+      Bend the end of your swipe to hook. ◀ ▶ or A / D to move.<br/>
+      <b>Turn your sound on.</b></p>
+    <p id="loading">Waking them up…</p>
+  </div>
+
+  <div id="over" class="screen hidden">
+    <h1 class="small">GAME OVER</h1>
+    <p id="final"></p>
+    <button id="again">AGAIN</button>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

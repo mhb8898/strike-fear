@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
@@ -7,11 +8,9 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Sfx } from "./audio.js?v=3";
 import { Fx, SickShader, floorY } from "./fx.js?v=4";
 import { BALLS } from "./balls.js?v=3";
-import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=12";
+import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, PERSONALITIES } from "./people.js?v=12";
 import { prepareTemplate, makeRigHuman, applyRig, partWorld, severLimb, restOnFloor } from "./rig.js?v=8";
 
-// ?mh: skinned MakeHuman (MPFB) people from assets/human2.glb instead of the rigid ones
-const MPFB = new URLSearchParams(location.search).has("mh");
 
 // ------------------------------------------------------------ world constants (metres)
 const LANE_HALF = 2.4;
@@ -98,9 +97,11 @@ resize();
 const sfx = new Sfx();
 const fx = new Fx(scene, camera, sfx);
 const loader = new GLTFLoader();
+// the people (assets/human2.glb) are Draco-compressed; the decoder comes from the same three.js release
+loader.setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/"));
 const load = (n) => loader.loadAsync(`assets/${n}.glb?v=10`);
 
-let humanTpl, mhTpl = null, mhDims = null, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
+let mhTpl = null, mhDims = null, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
 const ballTpl = {}, gameBall = {}, rackBall = {};
 let ballMesh = null;
 const slots = [];         // 10 humans, one per rack spot
@@ -113,7 +114,8 @@ function need(root, name) {
 }
 
 async function loadAll() {
-  const [h, p, b, a] = await Promise.all(["human", "pin", "ball", "alley"].map(load));
+  const [p, b, a, g, dims] = await Promise.all([...["pin", "ball", "alley"].map(load),
+    loader.loadAsync("assets/human2.glb?v=4"), fetch("assets/human2.json?v=4").then((r) => r.json())]);
   a.scene.traverse((o) => {
     if (o.isMesh) {
       o.receiveShadow = true;
@@ -124,10 +126,8 @@ async function loadAll() {
   sweepBar = need(a.scene, "SweepBar");
   sweepBar.userData.home = sweepBar.position.clone();
 
-  humanTpl = need(h.scene, "Human");
-  for (const n of [...HUMAN_PARTS, "Body", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
-  if (MPFB) {
-    const [g, dims] = await Promise.all([loader.loadAsync("assets/human2.glb?v=3"), fetch("assets/human2.json?v=3").then((r) => r.json())]);
+  // the people: skinned MakeHuman (MPFB) bodies, male and female, built by blender/build_mpfb.py
+  {
     mhTpl = {};
     for (const k of ["M", "F"]) {
       const t = need(g.scene, "Human" + k);
@@ -177,7 +177,6 @@ const rackSpots = (() => {
   for (let r = 0; r < 4; r++) for (let i = 0; i <= r; i++) out.push([(i - r / 2) * SPACING, HEAD_Z - r * ROW]);
   return out;
 })();
-const HUMAN_PARTS = ["LegL", "LegR", "ShinL", "ShinR", "FootL", "FootR", "Torso", "ArmL", "ArmR", "ForeL", "ForeR", "Head", "Eyes", "Hips"];
 const ropeGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 5).translate(0, 0.5, 0);
 const ropeMat = new THREE.MeshStandardMaterial({ color: 0x2a2018, roughness: 0.9 });
 
@@ -193,12 +192,12 @@ function faceSwitches(root) {
   return faces;
 }
 
-function createRigHuman(slot, id) {
+function createHuman(slot, id) {
   const L = id.look;
   const k = L.body || "M";
   const r = makeRigHuman(mhTpl[k]);
   const root = r.root;
-  const tint = { Shirt: L.shirt, Pants: L.pants, Skin: L.skin };
+  const tint = { Shirt: L.shirt, Pants: L.pants, Skin: L.skin, Hair: L.hair }; // by material name prefix
   const own = [];
   const cache = {};
   root.traverse((o) => {
@@ -206,7 +205,7 @@ function createRigHuman(slot, id) {
     o.castShadow = true;
     o.frustumCulled = false; // skinned bounds are the rest pose; a fallen body would pop out of view
     const n = o.material.name;
-    const c = n.startsWith("Hair_") ? L.hair : tint[n];
+    const c = tint[n.split("_")[0]];
     if (c !== undefined) {
       if (!cache[n]) { cache[n] = o.material.clone(); cache[n].color.setHex(c); own.push(cache[n]); }
       o.material = cache[n];
@@ -233,62 +232,8 @@ function createRigHuman(slot, id) {
   };
 }
 
-// world position of a body part's joint, for either kind of human
-function partPos(h, n, out) {
-  return h.rigged ? partWorld(h, n, out) : h.parts[n].getWorldPosition(out);
-}
-
-function createHuman(slot, id) {
-  if (mhTpl) return createRigHuman(slot, id);
-  const root = humanTpl.clone(true);
-  const L = id.look;
-  const tint = { Shirt: L.shirt, Pants: L.pants, Hair: L.hair, Skin: L.skin, HatColor: L.shirt };
-  const own = [];
-  const cache = {};
-  root.traverse((o) => {
-    if (!o.isMesh) return;
-    o.castShadow = true;
-    const n = o.material.name;
-    if (tint[n] !== undefined) {
-      if (!cache[n]) { cache[n] = o.material.clone(); cache[n].color.setHex(tint[n]); own.push(cache[n]); }
-      o.material = cache[n];
-    }
-  });
-  for (const n of ACCESSORIES) need(root, n).visible = false;
-  if (L.hairStyle) need(root, L.hairStyle).visible = true;
-  if (L.hat) { need(root, L.hat).visible = true; if (L.hairStyle === "HairMohawk" || L.hairStyle === "HairBun") need(root, L.hairStyle).visible = false; }
-  if (L.glasses) need(root, "Glasses").visible = true;
-  if (L.beard) need(root, "Beard").visible = true;
-  if (L.mustache) need(root, "Mustache").visible = true;
-  if (L.tie) need(root, "Tie").visible = true;
-
-  const parts = {};
-  for (const n of HUMAN_PARTS) parts[n] = need(root, n);
-  root.scale.setScalar(L.height);
-  // girth widens the trunk only; the joints just move out with it, so bent limbs never shear
-  for (const n of ["Body", "Hips"]) need(root, n).scale.set(L.girth, 1, L.girth);
-  for (const n of ["ArmL", "ArmR"]) parts[n].position.x *= 1 + (L.girth - 1) * 0.85;
-  for (const n of ["LegL", "LegR"]) parts[n].position.x *= 1 + (L.girth - 1) * 0.5;
-  const faces = {};
-  for (const n of FACES) faces[n] = need(root, n);
-
-  root.rotation.y = rand(-0.25, 0.25);
-  const holder = new THREE.Group();
-  holder.add(root);
-  scene.add(holder);
-  const rope = new THREE.Mesh(ropeGeo, ropeMat);
-  rope.visible = false;
-  scene.add(rope);
-  const [rx, rz] = rackSpots[slot];
-  const x = rx + rand(-0.1, 0.1), z = rz + rand(-0.08, 0.08); // nobody stands quite on their mark
-  return {
-    slot, id, g: holder, root, parts, faces, own, rope, home: [x, z],
-    x, z, vx: 0, vz: 0, dx: 0, dz: -1, tip: 0, tipVel: 0, drop: 0, lift: 0,
-    state: "stand", fear: 0.1, panicDone: false, lastDone: false, nervousT: 0, voice: null, landed: false,
-    seed: rand(0, 100), pitch: id.pitch, pan: x / 3, predX: x, tta: 99,
-    dodge: 0, wob: 0, wdx: 0, wdz: 1, broken: [], injuries: [], cut: new Set(), charred: false, survived: id.survived || 0, still: 0, fainted: false,
-  };
-}
+// world position of a body part's joint
+const partPos = partWorld;
 
 function disposeHuman(h) {
   h.g.removeFromParent();
@@ -298,14 +243,13 @@ function disposeHuman(h) {
 
 function placeHuman(h) {
   const L = h.id.look;
-  // a skinned body is set down on its real contact points below (restOnFloor), not a fixed lift
-  const lay = h.rigged ? 0 : Math.sin(h.tip) * 0.15 * L.girth * L.height;
-  h.g.position.set(h.x, h.lift - h.drop + lay, h.z);
-  if (h.rigged) applyRig(h);
+  h.g.position.set(h.x, h.lift - h.drop, h.z);
+  applyRig(h);
   if (h.tip > 0.0001) h.g.quaternion.setFromAxisAngle(new THREE.Vector3(h.dz, 0, -h.dx).normalize(), h.tip);
   else if (h.wob > 0) h.g.quaternion.setFromAxisAngle(new THREE.Vector3(h.wdz, 0, -h.wdx).normalize(), Math.sin(G.clock * 13) * 0.32 * h.wob);
   else h.g.quaternion.identity();
-  if (h.rigged && h.state !== "stand" && h.tip > 0.05) restOnFloor(h, h.lift - h.drop, smooth(0.9, 1.45, h.tip));
+  // a downed body is set down on its real contact points, its limbs kept above the deck
+  if (h.state !== "stand" && h.tip > 0.05) restOnFloor(h, h.lift - h.drop, smooth(0.9, 1.45, h.tip));
   const showRope = h.lift > 0.15 && h.state === "stand";
   h.rope.visible = showRope;
   if (showRope) {
@@ -477,7 +421,7 @@ function injure(h, sev, nx, nz) {
   if (Math.random() < severChance) {
     const pool = ["ArmL", "ArmR", "LegL", "LegR", "ArmL", "ArmR", "Head"].filter((n) => !h.cut.has(n));
     const n = pick(pool);
-    if (n && h.rigged) {
+    if (n) {
       const { debris, joint, jointBone } = severLimb(h, n);
       scene.add(debris);
       const stump = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshStandardMaterial({ color: 0x6a0008, roughness: 0.2 }));
@@ -490,21 +434,6 @@ function injure(h, sev, nx, nz) {
       sfx.splat(1, h.x / 3);
       if (n === "Head") { if (h.voice) h.voice.cut(); h.voice = null; sfx.gurgle(h.pitch, h.pan); }
       fx.float(joint, n === "Head" ? "DECAPITATED" : "DISMEMBERED", "crack big");
-      fx.flash = Math.max(fx.flash, 0.5);
-    } else if (n) {
-      const part = h.parts[n];
-      const parent = part.parent, at = part.position.clone();
-      const stump = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), new THREE.MeshStandardMaterial({ color: 0x6a0008, roughness: 0.2 }));
-      stump.position.copy(at);
-      parent.add(stump);
-      fx.detach(part, new THREE.Vector3(nx * sev * 0.6 + rand(-1, 1), rand(2.5, 5), nz * sev * 0.6 + rand(-1, 1)));
-      h.parts[n] = new THREE.Object3D(); // the pose code keeps writing to a stand-in
-      h.cut.add(n);
-      h.injuries.push(n === "Head" ? "HEAD (gone)" : n.startsWith("Arm") ? "ARM (gone)" : "LEG (gone)");
-      sfx.splat(1, h.x / 3);
-      if (n === "Head") { if (h.voice) h.voice.cut(); h.voice = null; sfx.gurgle(h.pitch, h.pan); }
-      part.getWorldPosition(wp);
-      fx.float(wp, n === "Head" ? "DECAPITATED" : "DISMEMBERED", "crack big");
       fx.flash = Math.max(fx.flash, 0.5);
     }
   }

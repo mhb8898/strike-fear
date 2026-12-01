@@ -25,6 +25,7 @@
 // each from one camera angle (?view=front|side|back|q|top). Also reports joint gaps numerically.
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 const { poseHuman, poseFallen, PERSONALITIES, FACES, ACCESSORIES } = await import("../src/people.js?v=" + Date.now());
 
 const Q = new URLSearchParams(location.search);
@@ -48,7 +49,8 @@ const grid = new THREE.GridHelper(400, 400, 0x884444, 0x666a70); grid.position.y
 // ?mh: the skinned MPFB bodies (assets/human2.glb), &body=M|F
 const MH = Q.has("mh"), BODY = Q.get("body") || "M";
 const rigMod = MH ? await import("../src/rig.js?v=" + Date.now()) : null;
-const gltf = await new GLTFLoader().loadAsync((MH ? "../assets/human2.glb?v=" : "../assets/human.glb?v=") + Date.now());
+const gltfLoader = new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath("https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/"));
+const gltf = await gltfLoader.loadAsync((MH ? "../assets/human2.glb?v=" : "../assets/human.glb?v=") + Date.now());
 const tpl = gltf.scene.getObjectByName(MH ? "Human" + BODY : "Human");
 const mhDims = MH ? await (await fetch("../assets/human2.json?v=" + Date.now())).json() : null;
 if (MH) {

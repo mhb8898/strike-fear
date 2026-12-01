@@ -65,14 +65,20 @@ def mat(name, color, rough=0.6):
     return m
 
 
+_IMAGES = {}  # one image per source file, shared by every material that uses it (Shirt/Pants of one suit)
+
+
 def tex_mat(name, png, size=512, grey=False, alpha=False, color=(1, 1, 1), rough=0.6, floor=0.45):
     """A plain Principled material on one image, so it survives glTF export.
-    grey: turn the image into light luminance only, so the game can tint it (hair)."""
+    grey: turn the image into light luminance only, so the game can tint it (hair, clothes)."""
     m = bpy.data.materials.get(name)
     if m:
         return m
     m = mat(name, color, rough)
-    if png:
+    key = (png, size, grey, floor)
+    if png and key in _IMAGES:
+        src = _IMAGES[key]
+    elif png:
         import numpy as np
         src = bpy.data.images.load(png)
         if src.size[0] > size:
@@ -88,6 +94,8 @@ def tex_mat(name, png, size=512, grey=False, alpha=False, color=(1, 1, 1), rough
         src.filepath_raw = os.path.join(TEX, name + ".png")
         src.file_format = "PNG"
         src.save()
+        _IMAGES[key] = src
+    if png:
         nt = m.node_tree
         img = nt.nodes.new("ShaderNodeTexImage")
         img.image = src
@@ -142,6 +150,13 @@ def build_body(name, macro_over, top, hairs):
     for game, folder in hairs.items():
         parts[game] = (add_asset(body, "Hair", f"hair/{folder}/{folder}.mhclo"),
                        os.path.join(DATA, f"hair/{folder}/{folder}_diffuse.png"), "Hair_" + folder)
+    # teeth are barely seen and came as 4.5k verts: keep a fifth
+    teeth = parts["Teeth"][0]
+    dec = teeth.modifiers.new("Decimate", "DECIMATE")
+    dec.ratio = 0.2
+    bpy.context.view_layer.objects.active = teeth
+    bpy.ops.object.modifier_move_to_index(modifier="Decimate", index=0)
+    bpy.ops.object.modifier_apply(modifier="Decimate")
     suit_name, shoe_name = OUTFIT[name]
     suit = add_asset(body, "Clothes", f"clothes/{suit_name}/{suit_name}.mhclo")
     shoes = add_asset(body, "Clothes", f"clothes/{shoe_name}/{shoe_name}.mhclo")
@@ -192,8 +207,8 @@ def build_body(name, macro_over, top, hairs):
     import bmesh
     stex = os.path.join(DATA, f"clothes/{suit_name}/{suit_name}_diffuse.png")
     suit.data.materials.clear()
-    for n in ("Shirt", "Pants"):  # both on the same greyed texture, tinted separately in game
-        suit.data.materials.append(tex_mat(n, stex, size=1024, grey=True, floor=0.5, rough=0.85))
+    for n in ("Shirt", "Pants"):  # both on the same greyed texture, tinted separately in game (any Shirt_*/Pants_*)
+        suit.data.materials.append(tex_mat(f"{n}_{suit_name}", stex, size=512, grey=True, floor=0.5, rough=0.85))
     bm = bmesh.new()
     bm.from_mesh(suit.data)
     seen, pieces = set(), []
@@ -220,7 +235,7 @@ def build_body(name, macro_over, top, hairs):
     bm.to_mesh(suit.data)
     bm.free()
     shoes.data.materials.clear()
-    shoes.data.materials.append(tex_mat("Shoe_" + shoe_name, os.path.join(DATA, f"clothes/{shoe_name}/{shoe_name}_diffuse.png"), size=512, rough=0.5))
+    shoes.data.materials.append(tex_mat("Shoe_" + shoe_name, os.path.join(DATA, f"clothes/{shoe_name}/{shoe_name}_diffuse.png"), size=256, rough=0.5))
     for o in (suit, shoes):
         for g in list(o.vertex_groups):
             if g.name not in {b.name for b in rig.data.bones}:
@@ -234,7 +249,7 @@ def build_body(name, macro_over, top, hairs):
     for o, png, mname in parts.values():
         hair = mname.startswith("Hair")  # the game tints every Hair_* material
         m = tex_mat(mname, png and (png if os.path.isabs(png) else os.path.join(DATA, png)),
-                    size=1024 if hair else 512, grey=hair, alpha=hair or mname in ("Brow", "Lash"),
+                    size=512 if hair else {"Eye": 256, "Brow": 256}.get(mname, 128), grey=hair, alpha=hair or mname in ("Brow", "Lash"),
                     color=(0.06, 0.04, 0.03) if mname == "Lash" else (1, 1, 1))
         o.data.materials.clear()
         o.data.materials.append(m)
@@ -280,6 +295,9 @@ def export(objs, path):
         filepath=path, export_format="GLB", use_selection=True, export_apply=False,
         export_skins=True, export_animations=False, export_morph=True, export_morph_normal=False,
         export_yup=True, export_texcoords=True, export_normals=True,
+        # small download: lossy WebP textures, Draco-compressed geometry (the game sets up DRACOLoader)
+        export_image_format="WEBP", export_image_quality=80,
+        export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=7,
     )
 
 

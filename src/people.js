@@ -242,7 +242,7 @@ export function makeIdentity(avoid = []) {
       hairStyle: pers.bald ? null : pick(hairStyles),
       hat: Math.random() < 0.35 ? pick(["HatTop", "HatCap", "HatHard"]) : null,
       glasses: Math.random() < 0.3, beard: !femaleish && Math.random() < 0.3, mustache: !femaleish && Math.random() < 0.25,
-      tie: Math.random() < 0.25, height: rand(0.88, 1.12), girth: Math.random() < 0.3 ? rand(1.15, 1.4) : rand(0.88, 1.08),
+      tie: Math.random() < 0.25, body: femaleish ? "F" : "M", height: rand(0.88, 1.12), girth: Math.random() < 0.3 ? rand(1.15, 1.4) : rand(0.88, 1.08),
     },
   };
 }
@@ -258,12 +258,15 @@ function ankle(a) {
   if (a < -0.5) return 0.5 - 0.6 * smooth(0.5, 1.2, -a);
   return -a;
 }
+// Joint measurements of the old rigid model; a skinned MPFB body brings its own (h.dims, from assets/human2.json).
+const RIGID = { hip: HIP, waist: WAIST, thigh: THIGH, shin: SHIN, sole: SOLE, toe: TOE, heel: HEEL, kneeR: KNEE_R };
+
 // lowest point of a leg below the hip joint, so the body can be set down on whatever touches the floor first
-function legLow(lx, k, lz) {
+function legLow(D, lx, k, lz) {
   const cz = Math.cos(lz), b = lx + k, c = b + ankle(b);
-  const kneeY = -THIGH * Math.cos(lx), ankY = kneeY - SHIN * Math.cos(b);
-  const soleY = ankY - SOLE * Math.cos(c);
-  return Math.min(kneeY - KNEE_R, soleY - TOE * Math.sin(c), soleY + HEEL * Math.sin(c), ankY - TOE * Math.sin(c), ankY + 0.16 * Math.min(0, Math.sin(c))) * cz;
+  const kneeY = -D.thigh * Math.cos(lx), ankY = kneeY - D.shin * Math.cos(b);
+  const soleY = ankY - D.sole * Math.cos(c);
+  return Math.min(kneeY - (D.kneeR || KNEE_R), soleY - D.toe * Math.sin(c), soleY + D.heel * Math.sin(c), ankY - D.toe * Math.sin(c), ankY + 0.16 * Math.min(0, Math.sin(c))) * cz;
 }
 
 function ease(h, o, T, rate) {
@@ -288,13 +291,14 @@ function write(h, q) {
   // Euler XYZ makes Rx(pel)·Rx(tX - pel)·Ry·Rz = Rx(tX)·Ry·Rz, so the torso keeps its full rotation and only moves.
   const pel = Math.max(-0.35, Math.min(1.1, q.tX * PELVIS_SHARE));
   P.Hips.rotation.set(pel, 0, 0);
-  P.Torso.position.set(0, HIP + (WAIST - HIP) * Math.cos(pel), (WAIST - HIP) * Math.sin(pel));
+  const D = h.dims || RIGID;
+  P.Torso.position.set(0, D.hip + (D.waist - D.hip) * Math.cos(pel), (D.waist - D.hip) * Math.sin(pel));
   P.Torso.rotation.set(q.tX, q.tY, q.tZ);
   P.Head.rotation.set(q.hX, q.hY, q.hZ);
   let y = q.y;
   if (ground > 0) {
-    const low = Math.min(legLow(q.lLx, kL, q.lz), legLow(q.lRx, kR, q.lz), -SEAT);
-    y += (-low - HIP) * ground;
+    const low = Math.min(legLow(D, q.lLx, kL, q.lz), legLow(D, q.lRx, kR, q.lz), -SEAT);
+    y += (-low - D.hip) * ground;
   }
   h.root.position.set(q.x, y, 0);
 }

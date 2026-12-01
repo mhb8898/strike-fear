@@ -7,7 +7,11 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { Sfx } from "./audio.js?v=3";
 import { Fx, SickShader, floorY } from "./fx.js?v=4";
 import { BALLS } from "./balls.js?v=3";
-import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=10";
+import { makeIdentity, resetPool, poseHuman, poseFallen, faceFor, FACES, ACCESSORIES, PERSONALITIES } from "./people.js?v=12";
+import { prepareTemplate, makeRigHuman, applyRig, partWorld, severLimb, restOnFloor } from "./rig.js?v=8";
+
+// ?mh: skinned MakeHuman (MPFB) people from assets/human2.glb instead of the rigid ones
+const MPFB = new URLSearchParams(location.search).has("mh");
 
 // ------------------------------------------------------------ world constants (metres)
 const LANE_HALF = 2.4;
@@ -96,7 +100,7 @@ const fx = new Fx(scene, camera, sfx);
 const loader = new GLTFLoader();
 const load = (n) => loader.loadAsync(`assets/${n}.glb?v=10`);
 
-let humanTpl, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
+let humanTpl, mhTpl = null, mhDims = null, pinRoot, pinArmR, pinArmL, sweepBar, spectatorTpl;
 const ballTpl = {}, gameBall = {}, rackBall = {};
 let ballMesh = null;
 const slots = [];         // 10 humans, one per rack spot
@@ -122,6 +126,20 @@ async function loadAll() {
 
   humanTpl = need(h.scene, "Human");
   for (const n of [...HUMAN_PARTS, "Body", ...FACES, ...ACCESSORIES]) need(humanTpl, n);
+  if (MPFB) {
+    const [g, dims] = await Promise.all([loader.loadAsync("assets/human2.glb?v=3"), fetch("assets/human2.json?v=3").then((r) => r.json())]);
+    mhTpl = {};
+    for (const k of ["M", "F"]) {
+      const t = need(g.scene, "Human" + k);
+      t.removeFromParent();
+      prepareTemplate(t);
+      t.traverse((o) => { // hair cards and brows are cut-outs: test alpha instead of sorting
+        if (o.isMesh && /^(Hair_|Brow|Lash)/.test(o.material.name)) { o.material.alphaTest = 0.5; o.material.transparent = false; o.material.depthWrite = true; o.material.side = THREE.DoubleSide; }
+      });
+      mhTpl[k] = t;
+    }
+    mhDims = dims;
+  }
 
   pinRoot = need(p.scene, "PinBowler");
   pinArmR = need(pinRoot, "PinArmR");
@@ -163,7 +181,65 @@ const HUMAN_PARTS = ["LegL", "LegR", "ShinL", "ShinR", "FootL", "FootR", "Torso"
 const ropeGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 5).translate(0, 0.5, 0);
 const ropeMat = new THREE.MeshStandardMaterial({ color: 0x2a2018, roughness: 0.9 });
 
+// a face on a skinned body is a set of shape keys; until they exist, faces are switches that do nothing
+function faceSwitches(root) {
+  const faces = {};
+  for (const n of FACES) {
+    const targets = [];
+    root.traverse((o) => { if (o.morphTargetDictionary && o.morphTargetDictionary[n] !== undefined) targets.push([o, o.morphTargetDictionary[n]]); });
+    let on = false;
+    faces[n] = { get visible() { return on; }, set visible(v) { on = v; for (const [o, i] of targets) o.morphTargetInfluences[i] = v ? 1 : 0; } };
+  }
+  return faces;
+}
+
+function createRigHuman(slot, id) {
+  const L = id.look;
+  const k = L.body || "M";
+  const r = makeRigHuman(mhTpl[k]);
+  const root = r.root;
+  const tint = { Shirt: L.shirt, Pants: L.pants, Skin: L.skin };
+  const own = [];
+  const cache = {};
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.frustumCulled = false; // skinned bounds are the rest pose; a fallen body would pop out of view
+    const n = o.material.name;
+    const c = n.startsWith("Hair_") ? L.hair : tint[n];
+    if (c !== undefined) {
+      if (!cache[n]) { cache[n] = o.material.clone(); cache[n].color.setHex(c); own.push(cache[n]); }
+      o.material = cache[n];
+    }
+    if (/^Hair/.test(o.name)) o.visible = o.name === `${L.hairStyle}_${k}`;
+  });
+  root.scale.setScalar(L.height);
+  root.rotation.y = rand(-0.25, 0.25);
+  const holder = new THREE.Group();
+  holder.add(root);
+  scene.add(holder);
+  const rope = new THREE.Mesh(ropeGeo, ropeMat);
+  rope.visible = false;
+  scene.add(rope);
+  const [rx, rz] = rackSpots[slot];
+  const x = rx + rand(-0.1, 0.1), z = rz + rand(-0.08, 0.08);
+  return {
+    slot, id, g: holder, root, parts: r.parts, faces: faceSwitches(root), own, rope, home: [x, z],
+    rigged: { rig: r.rig, bones: r.bones, vparts: { ...r.parts } }, dims: mhDims["Human" + k],
+    x, z, vx: 0, vz: 0, dx: 0, dz: -1, tip: 0, tipVel: 0, drop: 0, lift: 0,
+    state: "stand", fear: 0.1, panicDone: false, lastDone: false, nervousT: 0, voice: null, landed: false,
+    seed: rand(0, 100), pitch: id.pitch, pan: x / 3, predX: x, tta: 99,
+    dodge: 0, wob: 0, wdx: 0, wdz: 1, broken: [], injuries: [], cut: new Set(), charred: false, survived: id.survived || 0, still: 0, fainted: false,
+  };
+}
+
+// world position of a body part's joint, for either kind of human
+function partPos(h, n, out) {
+  return h.rigged ? partWorld(h, n, out) : h.parts[n].getWorldPosition(out);
+}
+
 function createHuman(slot, id) {
+  if (mhTpl) return createRigHuman(slot, id);
   const root = humanTpl.clone(true);
   const L = id.look;
   const tint = { Shirt: L.shirt, Pants: L.pants, Hair: L.hair, Skin: L.skin, HatColor: L.shirt };
@@ -222,11 +298,14 @@ function disposeHuman(h) {
 
 function placeHuman(h) {
   const L = h.id.look;
-  const lay = Math.sin(h.tip) * 0.15 * L.girth * L.height;
+  // a skinned body is set down on its real contact points below (restOnFloor), not a fixed lift
+  const lay = h.rigged ? 0 : Math.sin(h.tip) * 0.15 * L.girth * L.height;
   h.g.position.set(h.x, h.lift - h.drop + lay, h.z);
+  if (h.rigged) applyRig(h);
   if (h.tip > 0.0001) h.g.quaternion.setFromAxisAngle(new THREE.Vector3(h.dz, 0, -h.dx).normalize(), h.tip);
   else if (h.wob > 0) h.g.quaternion.setFromAxisAngle(new THREE.Vector3(h.wdz, 0, -h.wdx).normalize(), Math.sin(G.clock * 13) * 0.32 * h.wob);
   else h.g.quaternion.identity();
+  if (h.rigged && h.state !== "stand" && h.tip > 0.05) restOnFloor(h, h.lift - h.drop, smooth(0.9, 1.45, h.tip));
   const showRope = h.lift > 0.15 && h.state === "stand";
   h.rope.visible = showRope;
   if (showRope) {
@@ -379,8 +458,7 @@ function injure(h, sev, nx, nz) {
     if (h.cut.has(partName)) continue;
     const bone = pick(BONES[partName]);
     h.injuries.push(bone);
-    const part = h.parts[partName];
-    part.getWorldPosition(wp);
+    partPos(h, partName, wp);
     wp.y += 0.2;
     // one label per person, a few per throw, spaced out: the crunch sound carries the rest
     const now = performance.now(), label = i === 0 && crackText.n < 3 && now - crackText.t > 350;
@@ -399,7 +477,21 @@ function injure(h, sev, nx, nz) {
   if (Math.random() < severChance) {
     const pool = ["ArmL", "ArmR", "LegL", "LegR", "ArmL", "ArmR", "Head"].filter((n) => !h.cut.has(n));
     const n = pick(pool);
-    if (n) {
+    if (n && h.rigged) {
+      const { debris, joint, jointBone } = severLimb(h, n);
+      scene.add(debris);
+      const stump = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshStandardMaterial({ color: 0x6a0008, roughness: 0.2 }));
+      jointBone.add(stump); jointBone.worldToLocal(stump.position.copy(joint));
+      stump.scale.setScalar(1 / h.id.look.height);
+      fx.detach(debris, new THREE.Vector3(nx * sev * 0.6 + rand(-1, 1), rand(2.5, 5), nz * sev * 0.6 + rand(-1, 1)));
+      h.parts[n] = new THREE.Object3D(); // the pose code keeps writing to a stand-in
+      h.cut.add(n);
+      h.injuries.push(n === "Head" ? "HEAD (gone)" : n.startsWith("Arm") ? "ARM (gone)" : "LEG (gone)");
+      sfx.splat(1, h.x / 3);
+      if (n === "Head") { if (h.voice) h.voice.cut(); h.voice = null; sfx.gurgle(h.pitch, h.pan); }
+      fx.float(joint, n === "Head" ? "DECAPITATED" : "DISMEMBERED", "crack big");
+      fx.flash = Math.max(fx.flash, 0.5);
+    } else if (n) {
       const part = h.parts[n];
       const parent = part.parent, at = part.position.clone();
       const stump = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), new THREE.MeshStandardMaterial({ color: 0x6a0008, roughness: 0.2 }));
@@ -614,7 +706,7 @@ function bubble(h, text) {
   if (bubbleCount >= 2) return;
   bubbleCount++;
   setTimeout(() => bubbleCount--, 2400);
-  h.parts.Head.getWorldPosition(wp);
+  partPos(h, "Head", wp);
   wp.y += 0.45;
   fx.float(wp, text, "bubble");
 }
@@ -809,9 +901,9 @@ function updateSweep(dt) {
     G.freshList = fresh;
     // name tags: two at most per reset, a survivor first
     const tagged = survivors.slice(0, 2);
-    for (const s of tagged) { s.parts.Head.getWorldPosition(wp); fx.float(wp, `${s.id.name} survived ×${s.survived}`, "tag"); }
+    for (const s of tagged) { partPos(s, "Head", wp); fx.float(wp, `${s.id.name} survived ×${s.survived}`, "tag"); }
     if (fresh.length && tagged.length < 2) setTimeout(() => {
-      for (const h of fresh.slice(0, 2 - tagged.length)) { h.parts.Head.getWorldPosition(wp); wp.y += 0.4; fx.float(wp, `${h.id.name} · ${h.id.pers.title}`, "tag"); }
+      for (const h of fresh.slice(0, 2 - tagged.length)) { partPos(h, "Head", wp); wp.y += 0.4; fx.float(wp, `${h.id.name} · ${h.id.pers.title}`, "tag"); }
     }, 900);
   }
   if (reset && G.didReset) {

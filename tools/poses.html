@@ -45,11 +45,34 @@ floor.rotation.x = -Math.PI / 2; scene.add(floor);
 // thin red line at y=0 so floating or sunk feet are obvious
 const grid = new THREE.GridHelper(400, 400, 0x884444, 0x666a70); grid.position.y = 0.001; scene.add(grid);
 
-const gltf = await new GLTFLoader().loadAsync("../assets/human.glb?v=" + Date.now());
-const tpl = gltf.scene.getObjectByName("Human");
+// ?mh: the skinned MPFB bodies (assets/human2.glb), &body=M|F
+const MH = Q.has("mh"), BODY = Q.get("body") || "M";
+const rigMod = MH ? await import("../src/rig.js?v=" + Date.now()) : null;
+const gltf = await new GLTFLoader().loadAsync((MH ? "../assets/human2.glb?v=" : "../assets/human.glb?v=") + Date.now());
+const tpl = gltf.scene.getObjectByName(MH ? "Human" + BODY : "Human");
+const mhDims = MH ? await (await fetch("../assets/human2.json?v=" + Date.now())).json() : null;
+if (MH) {
+  tpl.removeFromParent(); rigMod.prepareTemplate(tpl);
+  tpl.traverse((o) => { if (o.isMesh && /^(Hair_|Brow|Lash)/.test(o.material.name)) { o.material.alphaTest = 0.5; o.material.transparent = false; o.material.depthWrite = true; o.material.side = THREE.DoubleSide; } });
+}
 const PARTS = ["LegL", "LegR", "ShinL", "ShinR", "FootL", "FootR", "Torso", "ArmL", "ArmR", "ForeL", "ForeR", "Head", "Eyes", "Hips"];
 
+function makeMH(pers, opts = {}) {
+  const r = rigMod.makeRigHuman(tpl);
+  const root = r.root;
+  root.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; if (/^Hair/.test(o.name)) o.visible = o.name === "HairShort_" + BODY; } });
+  root.scale.setScalar(opts.height ?? HEIGHT);
+  const holder = new THREE.Group(); holder.add(root); scene.add(holder);
+  return {
+    slot: opts.slot ?? 0, id: { pers, look: { girth: 1, height: opts.height ?? HEIGHT } }, g: holder, root, parts: r.parts, faces: Object.fromEntries(FACES.map((n) => [n, {}])),
+    rigged: { rig: r.rig, bones: r.bones, vparts: { ...r.parts } }, dims: mhDims["Human" + BODY],
+    cut: new Set(), seed: opts.seed ?? 7, lift: opts.lift || 0, lastDone: !!opts.last, landed: !!opts.landed,
+    downCause: opts.faint ? "faint" : "hit", still: 0, isDown: false,
+  };
+}
+
 function make(pers, opts = {}) {
+  if (MH) return makeMH(pers, opts);
   const root = tpl.clone(true);
   for (const n of ACCESSORIES) root.getObjectByName(n).visible = false;
   root.getObjectByName("HairShort").visible = true;
@@ -96,6 +119,19 @@ if (SET === "stand") {
     poseFallen(h, T0 + s);
     add(`${st} s${s}`, h);
   }
+} else if (SET === "lying") {
+  // fallen bodies laid down exactly like main.js placeHuman: tip about the feet towards (dx, dz), lifted by `lay`
+  const LAY = +(Q.get("lay") || 0.15);
+  const dirs = { back: [0, -1], front: [0, 1], left: [-1, 0], right: [1, 0] };
+  for (let s = 0; s < 6; s++) for (const [dn, [dx, dz]] of Object.entries(dirs)) {
+    const h = make(PERSONALITIES[0], { seed: s * 13 + 1, landed: true });
+    poseFallen(h, T0 + s);
+    h.tip = Math.PI / 2; h.dx = dx; h.dz = dz;
+    h.g.position.y = Math.sin(h.tip) * LAY * (h.id.look.girth || 1) * (h.id.look.height || 1);
+    h.g.quaternion.setFromAxisAngle(new THREE.Vector3(dz, 0, -dx).normalize(), h.tip);
+    if (MH) { h.g.position.y = 0; h.g.position.x += cells.length * 6; rigMod.applyRig(h); rigMod.restOnFloor(h, 0, 1); h.g.position.x -= cells.length * 6; }
+    add(`lie ${dn} s${s}`, h);
+  }
 } else if (SET === "body") {
   for (const g of [0.88, 1, 1.4]) for (const p of ["prayer", "baby", "giggler", "weeper", "dodger", "screamer"]) {
     const h = make(PERSONALITIES.find((q) => q.id === p), { girth: g });
@@ -106,13 +142,30 @@ if (SET === "stand") {
 // Space the people out, far enough that neighbours never enter a cell.
 cells.forEach((c, k) => { c.h.g.position.x += k * 6; });
 scene.updateMatrixWorld(true);
+if (MH) { for (const c of cells) if (SET !== "lying") rigMod.applyRig(c.h); scene.updateMatrixWorld(true); }
+// MPFB: how close each hand gets to the head centre (head radius ~0.11 m: below that the hand is inside the skull)
+function handHead(h) {
+  if (!h.rigged) return 9;
+  const B = h.rigged.bones, hd = new THREE.Vector3(), hp = new THREE.Vector3();
+  B.head.localToWorld(hp.set(0, 0, 0)); hd.copy(hp);
+  const top = new THREE.Vector3(); B.head.getWorldPosition(top);
+  hd.lerp(top, 0); hd.y += 0.09 * (h.id.look.height || 1); // roughly the skull centre, above the head joint
+  B.head.localToWorld(hd.set(0, 0.075 / h.id.look.height, 0.02 / h.id.look.height));
+  let d = 9;
+  const e = new THREE.Vector3(), seg = new THREE.Vector3();
+  for (const s of ["l", "r"]) for (let k = 0; k <= 10; k++) {
+    B["lowerarm_" + s].getWorldPosition(e); B["middle_01_" + s].getWorldPosition(hp);
+    seg.copy(e).lerp(hp, k / 10); d = Math.min(d, seg.distanceTo(hd) / h.id.look.height);
+  }
+  return d;
+}
 
 // ---- numeric checks
 const tmp = new THREE.Vector3(), box = new THREE.Box3();
 function lowestY(h) {
   box.makeEmpty();
   h.root.traverse((o) => { if (o.isMesh && o.visible) box.expandByObject(o, true); });
-  return box.min.y - h.g.position.y + (h.lift || 0) * 0;
+  return SET === "lying" ? box.min.y : box.min.y - h.g.position.y + (h.lift || 0) * 0;
 }
 // gap between the shirt hem and the trousers: sample the Body mesh's lowest ring and see if it is still inside the Hips mesh
 function waistGap(h) {
@@ -140,11 +193,12 @@ const rows = [];
 for (const c of cells) {
   const lo = lowestY(c.h);
   const wg = 0;
+  c.hh = handHead(c.h);
   c.lo = lo; c.wg = wg;
-  rows.push(`${c.label.padEnd(26)} low ${lo.toFixed(3).padStart(7)}  waist ${wg.toFixed(3)}`);
+  rows.push(`${c.label.padEnd(26)} low ${lo.toFixed(3).padStart(7)}  waist ${wg.toFixed(3)}  handHead ${c.hh.toFixed(3)}`);
 }
 document.getElementById("report").textContent = rows.join("\n");
-window.__report = cells.map((c) => ({ label: c.label, low: +c.lo.toFixed(3), waist: +c.wg.toFixed(3) }));
+window.__report = cells.map((c) => ({ label: c.label, low: +c.lo.toFixed(3), waist: +c.wg.toFixed(3), handHead: +c.hh.toFixed(3) }));
 
 // ---- draw
 const cols = +(Q.get("cols") || 10);
@@ -169,6 +223,7 @@ cells.forEach((c, k) => {
   el.textContent = `${c.label}  ${c.lo.toFixed(2)} ${c.wg.toFixed(2)}`;
   labels.appendChild(el);
 });
+window.__cells = cells;
 window.__done = true;
 </script>
 </body>
